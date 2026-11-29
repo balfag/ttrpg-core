@@ -528,6 +528,10 @@ impl App {
                     values,
                 },
                 TableAction::Delete(id) => Request::DeleteCharacter(id),
+                TableAction::SetOwner { id, player_id } => Request::SetOwner {
+                    id,
+                    player_id: player_id.unwrap_or_default(),
+                },
                 TableAction::Post(action) => Request::PostAction {
                     campaign_id,
                     action,
@@ -547,6 +551,11 @@ impl App {
                     });
                 }
                 TableAction::Delete(id) => table.roster.deleted(&id),
+                TableAction::SetOwner { id, player_id } => {
+                    if let Some(c) = table.roster.characters.iter_mut().find(|c| c.id == id) {
+                        c.owner_player_id = player_id;
+                    }
+                }
                 TableAction::Post(action) => {
                     let id = format!("preview-message-{}", table.chat.len());
                     table.posted(action_message(id, action));
@@ -626,53 +635,14 @@ impl App {
                 live.live.host_rules(&system, &engine.package().manifest);
                 self.rules_hosted = Some(system);
             }
-            for c in &changes.characters {
-                let Some(engine) = self.systems.engine(&c.system_id) else {
-                    continue;
-                };
-                if let Ok(all) = engine.evaluate(&c.values) {
-                    let computed = engine.package().manifest.computed_of(&all);
-                    if computed != c.computed {
-                        live.live.computed(c, &computed);
-                    }
-                }
-            }
-            for run in changes.runs {
-                let outcome = match self.systems.engine(&run.character.system_id) {
-                    None => crate::live::RulesOutcome::Failed(format!(
-                        "the GM has no game system {}",
-                        run.character.system_id
-                    )),
-                    Some(engine) => match engine.run(
-                        &run.action_id,
-                        &run.character.values,
-                        &mut crate::system::dice::RandomDice,
-                    ) {
-                        Ok(o) => {
-                            let label = engine
-                                .package()
-                                .manifest
-                                .actions
-                                .iter()
-                                .find(|a| a.id == run.action_id)
-                                .map_or(run.action_id.clone(), |a| a.label.clone());
-                            let values = (!o.changes.is_empty()).then(|| {
-                                let mut v = run.character.values.clone();
-                                v.extend(o.changes);
-                                v
-                            });
-                            crate::live::RulesOutcome::Done {
-                                label,
-                                lines: o.say,
-                                rolls: o.rolls,
-                                values,
-                            }
-                        }
-                        Err(e) => crate::live::RulesOutcome::Failed(e),
-                    },
-                };
-                live.live.rules_result(&run.request_id, &outcome);
-            }
+            let systems = &self.systems;
+            play::serve_rules(
+                &mut live.live,
+                |id| systems.engine(id),
+                &changes.characters,
+                changes.runs,
+                &mut crate::system::dice::RandomDice,
+            );
             // A rejected line or roll shows where the GM is looking.
             if let Some(notice) = live.notice.take()
                 && let Some(t) = &mut self.table
@@ -882,7 +852,37 @@ fn preview_live(gm: bool) -> LiveState {
         text("m2", "gm", "Начинаем через минуту."),
     ];
     if !gm {
+        use crate::system::package::{Manifest, Value};
         state.input = "/r 1d20+3".into();
+        state.me = Some("p1".into());
+        if let Ok(manifest) =
+            toml::from_str::<Manifest>(include_str!("../systems/example/system.toml"))
+        {
+            state.sheet = Some(crate::live::Sheet {
+                system_id: manifest.id.clone(),
+                manifest,
+            });
+        }
+        let num = |n: f64| Value::Number(n);
+        state.roster.loaded(vec![Character {
+            id: "c1".into(),
+            system_id: "example".into(),
+            name: "Арвен".into(),
+            values: [
+                ("name".to_owned(), Value::Text("Арвен".into())),
+                ("body".to_owned(), num(3.0)),
+                ("agility".to_owned(), num(4.0)),
+                ("hp".to_owned(), num(12.0)),
+            ]
+            .into(),
+            computed: [
+                ("hp_max".to_owned(), num(16.0)),
+                ("defense".to_owned(), num(14.0)),
+            ]
+            .into(),
+            owner_player_id: Some("p1".into()),
+            updated_at: 1,
+        }]);
     }
     state
 }
@@ -897,7 +897,7 @@ fn preview_table(campaign: &CampaignSummary) -> Table {
         return table;
     };
     let character = |id: &str, name: &str, values: &[(&str, Value)]| Character {
-        owner_player_id: (id == "c1").then(|| "p1".to_owned()),
+        owner_player_id: (id == "preview-character-0").then(|| "p1".to_owned()),
         id: id.to_owned(),
         system_id: system_id.clone(),
         name: name.to_owned(),

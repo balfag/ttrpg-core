@@ -10,6 +10,7 @@ use eframe::egui::{self, CornerRadius, Frame, Margin, Rect, RichText, Stroke, Ui
 
 use crate::api::{Character, ChatAction, ChatMessage};
 use crate::i18n::{Key, Lang, tr};
+use crate::live::Player;
 use crate::system::dice::DiceSource;
 use crate::system::engine::{Engine, Values};
 use crate::system::package::{FieldType, Manifest, Value};
@@ -31,8 +32,16 @@ const MAX_NAME: usize = 100;
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableAction {
     SetSystem(String),
-    Create { name: String, values: Values },
+    Create {
+        name: String,
+        values: Values,
+    },
     Delete(String),
+    /// Give a character to a participant; `None` gives it back to the GM.
+    SetOwner {
+        id: String,
+        player_id: Option<String>,
+    },
     Post(ChatAction),
 }
 
@@ -275,7 +284,17 @@ pub fn show(
             top.set_clip_rect(top_rect.intersect(ui.clip_rect()));
             out.host = play::host_card(&mut top, lang, host, &table.campaign_id, live.as_deref());
             top.add_space(10.0);
-            out.table = characters(&mut top, lang, table, systems);
+            let players: Vec<Player> = live
+                .as_deref()
+                .map(|l| {
+                    l.players
+                        .iter()
+                        .filter(|p| p.role != "gm")
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.table = characters(&mut top, lang, table, systems, &players);
             let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
             let names = live.as_ref().map(|l| l.names()).unwrap_or_default();
             let input = live
@@ -299,6 +318,7 @@ fn characters(
     lang: Lang,
     table: &mut Table,
     systems: &SystemsView,
+    players: &[Player],
 ) -> Option<TableAction> {
     let mut out = None;
 
@@ -432,6 +452,9 @@ fn characters(
             }
         });
     });
+    if let Some(action) = owner_row(ui, lang, character, players) {
+        out = Some(action);
+    }
     ui.add_space(6.0);
     let mut event = sheet::SheetEvent::default();
     egui::ScrollArea::vertical()
@@ -456,6 +479,50 @@ fn characters(
             Err(message) => table.notice = Some(format!("{label}: {message}")),
         }
     }
+    out
+}
+
+/// Whose the character is: the GM's or a participant's. Shown while the
+/// game is open to players, or when the character already has an owner.
+fn owner_row(
+    ui: &mut Ui,
+    lang: Lang,
+    character: &Character,
+    players: &[Player],
+) -> Option<TableAction> {
+    if players.is_empty() && character.owner_player_id.is_none() {
+        return None;
+    }
+    let mut out = None;
+    let none = tr(lang, Key::TableOwnerNone);
+    let current = match &character.owner_player_id {
+        None => none.to_owned(),
+        Some(id) => players
+            .iter()
+            .find(|p| &p.id == id)
+            .map_or_else(|| "…".to_owned(), |p| p.display_name.clone()),
+    };
+    ui.horizontal(|ui| {
+        ui.label(caption(tr(lang, Key::TableOwner)));
+        egui::ComboBox::from_id_salt(("table_owner", &character.id))
+            .selected_text(current)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                let mut pick = |ui: &mut Ui, id: Option<&String>, name: &str| {
+                    let selected = character.owner_player_id.as_ref() == id;
+                    if ui.selectable_label(selected, name).clicked() && !selected {
+                        out = Some(TableAction::SetOwner {
+                            id: character.id.clone(),
+                            player_id: id.cloned(),
+                        });
+                    }
+                };
+                pick(ui, None, none);
+                for p in players {
+                    pick(ui, Some(&p.id), &p.display_name);
+                }
+            });
+    });
     out
 }
 
@@ -659,6 +726,54 @@ mod tests {
             .insert("name".into(), Value::Text(" ".into()));
         t.roster.edited();
         assert_eq!(t.roster.characters[0].name, "Арн");
+    }
+
+    #[test]
+    fn manifest_shows_values_without_scripts() {
+        let engine = example();
+        let m = &engine.package().manifest;
+        let inputs = Values::from([("body".into(), Value::Number(4.0))]);
+        let computed = Values::from([("hp_max".into(), Value::Number(18.0))]);
+        let shown = m.shown_values(&inputs, &computed);
+        assert_eq!(shown["body"], Value::Number(4.0));
+        assert_eq!(shown["agility"], Value::Number(2.0));
+        assert_eq!(shown["hp_max"], Value::Number(18.0));
+        // A computed field nobody reported yet shows its zero.
+        assert_eq!(shown["defense"], Value::Number(0.0));
+        let all = engine.evaluate(&inputs).unwrap();
+        let only = m.computed_of(&all);
+        assert_eq!(only.len(), 2);
+        assert_eq!(only["hp_max"], Value::Number(18.0));
+    }
+
+    #[test]
+    fn merge_keeps_edits_but_takes_server_fields() {
+        let mut t = table_with(Values::new());
+        t.roster
+            .selected_mut()
+            .unwrap()
+            .values
+            .insert("body".into(), Value::Number(4.0));
+        t.roster.edited();
+        let mut echo = t.roster.characters[0].clone();
+        echo.values = Values::new();
+        echo.computed = Values::from([("hp_max".into(), Value::Number(18.0))]);
+        echo.owner_player_id = Some("p1".into());
+        t.roster.merge(echo, false);
+        let c = &t.roster.characters[0];
+        assert_eq!(c.values["body"], Value::Number(4.0));
+        assert_eq!(c.owner_player_id.as_deref(), Some("p1"));
+        assert_eq!(c.computed["hp_max"], Value::Number(18.0));
+
+        // Someone else's new character does not take the selection.
+        t.roster.merge(
+            Character {
+                id: "ch2".into(),
+                ..Character::default()
+            },
+            false,
+        );
+        assert_eq!(t.roster.selected.as_deref(), Some("ch1"));
     }
 
     #[test]

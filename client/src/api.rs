@@ -243,6 +243,12 @@ impl Api {
         self.send("PUT", &format!("/api/characters/{id}"), Some(&body))
     }
 
+    /// Gives a character to a participant; `""` gives it back to the GM.
+    pub fn set_character_owner(&self, id: &str, player_id: &str) -> Result<Character> {
+        let body = serde_json::json!({ "playerId": player_id });
+        self.send("PUT", &format!("/api/characters/{id}/owner"), Some(&body))
+    }
+
     pub fn delete_character(&self, id: &str) -> Result<()> {
         let resp = self
             .with_cookie(

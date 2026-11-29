@@ -10,8 +10,10 @@ use crate::api::{Character, ChatMessage};
 use crate::backend::Hosting;
 use crate::i18n::{Key, Lang, tr};
 use crate::invite::Invite;
-use crate::live::{Ended, Live, LiveEvent, Player, RulesRun, Sheet};
+use crate::live::{Ended, Live, LiveEvent, Player, RulesOutcome, RulesRun, Sheet};
 use crate::remote::{JoinError, MAX_DISPLAY_NAME};
+use crate::system::dice::DiceSource;
+use crate::system::engine::Engine;
 use crate::theme::{color, family, size};
 use crate::ui::sheet::{self, caption};
 use crate::ui::table::Roster;
@@ -170,14 +172,6 @@ impl LiveState {
         }
     }
 
-    /// The display name of a participant.
-    pub fn name_of(&self, player_id: &str) -> Option<&str> {
-        self.players
-            .iter()
-            .find(|p| p.id == player_id)
-            .map(|p| p.display_name.as_str())
-    }
-
     /// Display names by player id, for chat authors.
     pub fn names(&self) -> BTreeMap<String, String> {
         self.players
@@ -190,6 +184,66 @@ impl LiveState {
     pub fn send_input(&mut self) {
         let line = std::mem::take(&mut self.input);
         self.live.say(&line);
+    }
+}
+
+/// The GM's client as the rules host: works out the computed fields of
+/// characters whose values changed, and runs players' actions with the
+/// engine of their game system.
+pub fn serve_rules<'a>(
+    live: &mut Live,
+    engine_of: impl Fn(&str) -> Option<&'a Engine>,
+    changed: &[Character],
+    runs: Vec<RulesRun>,
+    dice: &mut dyn DiceSource,
+) {
+    for c in changed {
+        let Some(engine) = engine_of(&c.system_id) else {
+            continue;
+        };
+        if let Ok(all) = engine.evaluate(&c.values) {
+            let computed = engine.package().manifest.computed_of(&all);
+            if computed != c.computed {
+                live.computed(c, &computed);
+            }
+        }
+    }
+    for run in runs {
+        let outcome = match engine_of(&run.character.system_id) {
+            None => RulesOutcome::Failed(format!(
+                "the GM has no game system {}",
+                run.character.system_id
+            )),
+            Some(engine) => run_action(engine, &run, dice),
+        };
+        live.rules_result(&run.request_id, &outcome);
+    }
+}
+
+fn run_action(engine: &Engine, run: &RulesRun, dice: &mut dyn DiceSource) -> RulesOutcome {
+    let values = &run.character.values;
+    match engine.run(&run.action_id, values, dice) {
+        Ok(o) => {
+            let label = engine
+                .package()
+                .manifest
+                .actions
+                .iter()
+                .find(|a| a.id == run.action_id)
+                .map_or_else(|| run.action_id.clone(), |a| a.label.clone());
+            let changed = (!o.changes.is_empty()).then(|| {
+                let mut v = values.clone();
+                v.extend(o.changes);
+                v
+            });
+            RulesOutcome::Done {
+                label,
+                lines: o.say,
+                rolls: o.rolls,
+                values: changed,
+            }
+        }
+        Err(e) => RulesOutcome::Failed(e),
     }
 }
 
