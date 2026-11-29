@@ -4,7 +4,7 @@
 |--------|------------|
 | [vision.md](vision.md) | Зачем проект, для кого, ключевые сценарии, что мы **не** делаем |
 | [glossary.md](glossary.md) | Единый словарь терминов RU↔EN |
-| [roadmap.md](roadmap.md) | Майлстоуны M0–M5 и их состав |
+| [roadmap.md](roadmap.md) | Вехи и их состав |
 
 ## Архитектура
 - [overview.md](architecture/overview.md): компоненты, стек, структура кода, жизненный цикл приложения
@@ -21,7 +21,6 @@
 
 ## Системы
 - [vtt.md](systems/vtt.md): виртуальный стол
-- [voice-video.md](systems/voice-video.md): голос и видео
 - [character-sheet.md](systems/character-sheet.md): лист персонажа (черновик)
 - [gm-wiki.md](systems/gm-wiki.md): вики мастера
 - [mcp-server.md](systems/mcp-server.md): MCP-сервер для ИИ-ассистента мастера (черновик)
@@ -44,14 +43,11 @@
 - [0013](adr/0013-playwright-e2e.md): Playwright для e2e-тестов
 - [0014](adr/0014-workspace-dockview.md): рабочая область на dockview
 - [0015](adr/0015-lan-https-self-signed.md): HTTPS в локальной сети на самоподписанном сертификате
+- [0016](adr/0016-ttrpg-core-pivot.md): TTRPG CORE — переносной клиент на Rust, Go-сервер внутри, системы на Luau
 
 ## Процесс
-- [roles.md](process/roles.md): владелец, архитектор, исполнитель; статусы задач
-- [workflow.md](process/workflow.md): от Issue до мерджа
-- [brief-template.md](process/brief-template.md): шаблон брифа (промта) для исполнителя
-- [review-checklist.md](process/review-checklist.md): чек-лист ревью реализации
 - [conventions.md](process/conventions.md): соглашения по коду, коммитам, i18n
-- [definition-of-done.md](process/definition-of-done.md): критерии готовности
+- Остальное — в [CLAUDE.md](../CLAUDE.md)
 
 ## Статусы документов
 

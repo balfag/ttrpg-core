@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/asset"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/asset"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 func fp(f float64) *float64 { return &f }

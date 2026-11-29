@@ -12,7 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 func TestWSRequiresLogin(t *testing.T) {

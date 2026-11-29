@@ -62,7 +62,7 @@ test('safety screen comes before the sign-in form every time', async ({ browser 
   await expect(page.getByText(ru.play.safety.neverDownload)).toBeVisible()
   await expect(page.getByText(ru.play.safety.neverPasswords)).toBeVisible()
   await expect(
-    page.getByText('https://github.com/balfag/dnd-vtt#безопасность-для-игроков'),
+    page.getByText('https://github.com/balfag/ttrpg-core#безопасность-для-игроков'),
   ).toBeVisible()
   await expect(signInTab).toHaveCount(0)
   await expect(page.getByRole('button', { name: ru.play.safety.accept })).toBeFocused()

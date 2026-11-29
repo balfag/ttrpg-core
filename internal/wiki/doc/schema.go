@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/balfag/dnd-vtt/internal/dice"
+	"github.com/balfag/ttrpg-core/internal/dice"
 )
 
 var (

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/ws"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 // sequenceRoller answers with the given values in turn, whatever the sides are.

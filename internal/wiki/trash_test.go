@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/asset"
+	"github.com/balfag/ttrpg-core/internal/asset"
 )
 
 func (e *env) count(query string, args ...any) int {

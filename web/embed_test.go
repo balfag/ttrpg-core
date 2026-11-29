@@ -4,7 +4,7 @@ import (
 	"io/fs"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/web"
+	"github.com/balfag/ttrpg-core/web"
 )
 
 func TestDistContainsPlaceholder(t *testing.T) {

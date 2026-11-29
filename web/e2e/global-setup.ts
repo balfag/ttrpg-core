@@ -4,6 +4,6 @@ import { binaryPath, setRunningServer, startServer } from './server'
 export default async function globalSetup(): Promise<void> {
   const server = await startServer(binaryPath())
   setRunningServer(server)
-  process.env.DNDVTT_E2E_BASE_URL = server.baseURL
-  process.env.DNDVTT_E2E_SETUP_URL = server.setupURL
+  process.env.TTRPG_CORE_E2E_BASE_URL = server.baseURL
+  process.env.TTRPG_CORE_E2E_SETUP_URL = server.setupURL
 }

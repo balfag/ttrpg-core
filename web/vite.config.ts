@@ -9,7 +9,7 @@ import { defineConfig, type Plugin } from 'vite'
 // build, so it is written back after the bundle is closed.
 function keepDistPlaceholder(): Plugin {
   return {
-    name: 'dndvtt-keep-dist-placeholder',
+    name: 'ttrpg-core-keep-dist-placeholder',
     apply: 'build',
     closeBundle() {
       writeFileSync(resolve(import.meta.dirname, 'dist/.gitkeep'), '')

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/asset"
-	"github.com/balfag/dnd-vtt/internal/store"
-	"github.com/balfag/dnd-vtt/internal/ws"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/asset"
+	"github.com/balfag/ttrpg-core/internal/store"
+	"github.com/balfag/ttrpg-core/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 type env struct {

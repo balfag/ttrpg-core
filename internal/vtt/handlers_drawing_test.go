@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/ws"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 const testRect = `{"x":100,"y":150,"w":200,"h":120}`

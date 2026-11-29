@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/balfag/dnd-vtt/internal/asset"
+	"github.com/balfag/ttrpg-core/internal/asset"
 )
 
 // Literal copies of the table in docs/architecture/security.md: the tests must

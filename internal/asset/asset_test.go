@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/store"
+	"github.com/balfag/ttrpg-core/internal/store"
 )
 
 // webp1x1 is a 1x1 lossless WebP.

@@ -9,7 +9,7 @@ export default defineConfig({
   retries: 0,
   timeout: 30_000,
   use: {
-    baseURL: process.env.DNDVTT_E2E_BASE_URL,
+    baseURL: process.env.TTRPG_CORE_E2E_BASE_URL,
     locale: 'ru-RU',
     trace: 'retain-on-failure',
   },

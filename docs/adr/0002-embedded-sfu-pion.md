@@ -1,6 +1,6 @@
 # ADR-0002: встроенный SFU на pion/webrtc
 
-- **Статус:** accepted
+- **Статус:** superseded by [ADR-0016](0016-ttrpg-core-pivot.md) (2026-11-29)
 - **Дата:** 2026-10-15
 
 ## Контекст

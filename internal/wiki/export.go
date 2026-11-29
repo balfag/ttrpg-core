@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/balfag/dnd-vtt/internal/wiki/doc"
+	"github.com/balfag/ttrpg-core/internal/wiki/doc"
 )
 
 const (

@@ -4,7 +4,7 @@ package protocol
 import (
 	"encoding/json"
 
-	"github.com/balfag/dnd-vtt/internal/dice"
+	"github.com/balfag/ttrpg-core/internal/dice"
 )
 
 // Envelope is one WebSocket text frame.

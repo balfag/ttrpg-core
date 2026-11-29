@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/asset"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/asset"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 type multipartPart struct {
@@ -213,7 +213,7 @@ func TestServeAsset(t *testing.T) {
 
 func TestServeAssetUnknown(t *testing.T) {
 	f := newAssetFixture(t, asset.Options{})
-	for _, path := range []string{"/assets/does-not-exist", "/assets/..%2F..%2Fdndvtt.db"} {
+	for _, path := range []string{"/assets/does-not-exist", "/assets/..%2F..%2Fttrpg-core.db"} {
 		rec := f.do(http.MethodGet, path, "", withCookie(f.gm))
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", path, rec.Code)

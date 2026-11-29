@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/wiki/doc"
+	"github.com/balfag/ttrpg-core/internal/wiki/doc"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")

@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/asset"
-	"github.com/balfag/dnd-vtt/internal/game"
-	"github.com/balfag/dnd-vtt/internal/wiki"
-	"github.com/balfag/dnd-vtt/internal/wiki/doc"
+	"github.com/balfag/ttrpg-core/internal/asset"
+	"github.com/balfag/ttrpg-core/internal/game"
+	"github.com/balfag/ttrpg-core/internal/wiki"
+	"github.com/balfag/ttrpg-core/internal/wiki/doc"
 )
 
 // maxPageRequestBytes is room for a document of doc.MaxPageBytes and the other fields.

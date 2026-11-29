@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/balfag/dnd-vtt/internal/id"
+	"github.com/balfag/ttrpg-core/internal/id"
 )
 
 const (

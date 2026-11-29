@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/balfag/dnd-vtt/internal/id"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/id"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 func newID() string { return id.New() }

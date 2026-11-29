@@ -66,10 +66,10 @@ jobs:
         run: |
           ext=""
           if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
-          go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" -o "out/dndvtt${ext}" ./cmd/dndvtt
+          go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" -o "out/ttrpg-core-server${ext}" ./cmd/ttrpg-core-server
       - uses: actions/upload-artifact@v7
         with:
-          name: dndvtt-${{ runner.os }}-amd64
+          name: ttrpg-core-server-${{ runner.os }}-amd64
           path: out/
           if-no-files-found: error
           retention-days: 7
@@ -91,13 +91,13 @@ jobs:
       - run: pnpm -C web install --frozen-lockfile
       - uses: actions/download-artifact@v8
         with:
-          name: dndvtt-Linux-amd64
+          name: ttrpg-core-server-Linux-amd64
           path: out
-      - run: chmod +x out/dndvtt
+      - run: chmod +x out/ttrpg-core-server
       - run: pnpm -C web exec playwright install --with-deps chromium
       - run: pnpm -C web e2e
         env:
-          DNDVTT_E2E_BIN: ${{ github.workspace }}/out/dndvtt
+          TTRPG_CORE_E2E_BIN: ${{ github.workspace }}/out/ttrpg-core-server
       - if: failure()
         uses: actions/upload-artifact@v7
         with:

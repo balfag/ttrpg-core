@@ -4,10 +4,10 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/balfag/dnd-vtt/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/auth"
 )
 
-const sessionCookieName = "dndvtt_session"
+const sessionCookieName = "ttrpg_core_session"
 
 // setSessionCookie: Path "/", HttpOnly, SameSite=Lax, Secure only if r.TLS != nil,
 // Expires = sess.ExpiresAt.

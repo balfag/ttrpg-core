@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/id"
+	"github.com/balfag/ttrpg-core/internal/id"
 )
 
 // MaxTemplates is the limit of the GM's own page templates per campaign.

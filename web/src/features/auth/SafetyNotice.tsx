@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '../../ui/Button'
 import './auth.css'
 
-const readMoreUrl = 'https://github.com/balfag/dnd-vtt#безопасность-для-игроков'
+const readMoreUrl = 'https://github.com/balfag/ttrpg-core#безопасность-для-игроков'
 
 /** SafetyNotice is the step before the sign-in forms: it shows where the player is connecting. */
 export function SafetyNotice({ onAccept }: { onAccept: () => void }) {

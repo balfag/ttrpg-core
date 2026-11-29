@@ -45,7 +45,7 @@ func TestLoadOrCreateCertCreates(t *testing.T) {
 	if !slices.Equal(leaf.DNSNames, []string{"localhost"}) {
 		t.Errorf("DNSNames = %v", leaf.DNSNames)
 	}
-	if leaf.IsCA || leaf.Subject.CommonName != "dndvtt" {
+	if leaf.IsCA || leaf.Subject.CommonName != "ttrpg-core" {
 		t.Errorf("IsCA = %v, CN = %q", leaf.IsCA, leaf.Subject.CommonName)
 	}
 	if want := certNow.Add(397 * 24 * time.Hour); !leaf.NotAfter.Equal(want) {

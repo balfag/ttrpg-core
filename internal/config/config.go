@@ -30,41 +30,41 @@ const defaultHTTPAddr = ":7777"
 // Load creates DataDir.
 func Load(args []string, getenv func(string) string) (Config, error) {
 	httpAddrDefault := defaultHTTPAddr
-	if v := getenv("DNDVTT_HTTP_ADDR"); v != "" {
+	if v := getenv("TTRPG_CORE_HTTP_ADDR"); v != "" {
 		httpAddrDefault = v
 	}
 
 	devDefault := false
-	if v := getenv("DNDVTT_DEV"); v != "" {
+	if v := getenv("TTRPG_CORE_DEV"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			return Config{}, fmt.Errorf("invalid DNDVTT_DEV %q: %w", v, err)
+			return Config{}, fmt.Errorf("invalid TTRPG_CORE_DEV %q: %w", v, err)
 		}
 		devDefault = b
 	}
 
 	var openBrowserEnv, openBrowserEnvSet bool
-	if v := getenv("DNDVTT_OPEN_BROWSER"); v != "" {
+	if v := getenv("TTRPG_CORE_OPEN_BROWSER"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			return Config{}, fmt.Errorf("invalid DNDVTT_OPEN_BROWSER %q: %w", v, err)
+			return Config{}, fmt.Errorf("invalid TTRPG_CORE_OPEN_BROWSER %q: %w", v, err)
 		}
 		openBrowserEnv, openBrowserEnvSet = b, true
 	}
 
 	logLevelDefault := "info"
-	if v := getenv("DNDVTT_LOG_LEVEL"); v != "" {
+	if v := getenv("TTRPG_CORE_LOG_LEVEL"); v != "" {
 		logLevelDefault = v
 	}
 
 	tlsDefault := "auto"
-	if v := getenv("DNDVTT_TLS"); v != "" {
+	if v := getenv("TTRPG_CORE_TLS"); v != "" {
 		tlsDefault = v
 	}
 
-	fs := flag.NewFlagSet("dndvtt", flag.ContinueOnError)
+	fs := flag.NewFlagSet("ttrpg-core-server", flag.ContinueOnError)
 	httpAddr := fs.String("http-addr", httpAddrDefault, "HTTP listen address")
-	dataDir := fs.String("data-dir", getenv("DNDVTT_DATA_DIR"), "data directory")
+	dataDir := fs.String("data-dir", getenv("TTRPG_CORE_DATA_DIR"), "data directory")
 	dev := fs.Bool("dev", devDefault, "development mode")
 	logLevel := fs.String("log-level", logLevelDefault, "log level: debug, info, warn, error")
 	tlsMode := fs.String("tls", tlsDefault, "LAN HTTPS: auto, off")
@@ -113,7 +113,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			if err != nil {
 				return Config{}, fmt.Errorf("determine user config dir: %w", err)
 			}
-			dir = filepath.Join(base, "dndvtt")
+			dir = filepath.Join(base, "ttrpg-core")
 		}
 	}
 	abs, err := filepath.Abs(dir)
