@@ -94,7 +94,7 @@ pub enum RulesOutcome {
         label: String,
         lines: Vec<String>,
         rolls: Vec<Roll>,
-        /// The character's new editable fields, when the action changed them.
+        /// The editable fields the action changed, if any.
         values: Option<Values>,
     },
     Failed(String),

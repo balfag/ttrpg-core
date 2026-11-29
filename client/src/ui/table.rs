@@ -56,10 +56,25 @@ pub struct Roster {
 }
 
 impl Roster {
+    /// The whole list from the server. Unsaved edits are kept; a character
+    /// edited here but gone from the list is dropped with its edits.
     pub fn loaded(&mut self, characters: Vec<Character>) {
+        let mut edited: Vec<Character> = std::mem::take(&mut self.characters)
+            .into_iter()
+            .filter(|c| self.dirty.contains(&c.id))
+            .collect();
         self.characters = characters;
-        self.dirty.clear();
-        self.edited_at = None;
+        for mine in edited.drain(..) {
+            if let Some(c) = self.characters.iter_mut().find(|c| c.id == mine.id) {
+                c.name = mine.name;
+                c.values = mine.values;
+            }
+        }
+        self.dirty
+            .retain(|id| self.characters.iter().any(|c| &c.id == id));
+        if self.dirty.is_empty() {
+            self.edited_at = None;
+        }
         if !self
             .selected
             .as_ref()
@@ -764,6 +779,13 @@ mod tests {
         assert_eq!(c.values["body"], Value::Number(4.0));
         assert_eq!(c.owner_player_id.as_deref(), Some("p1"));
         assert_eq!(c.computed["hp_max"], Value::Number(18.0));
+
+        // A new full list keeps the unsaved edit too.
+        let mut fresh = t.roster.characters[0].clone();
+        fresh.values = Values::new();
+        t.roster.loaded(vec![fresh]);
+        assert_eq!(t.roster.characters[0].values["body"], Value::Number(4.0));
+        assert_eq!(t.roster.due_saves(true).len(), 1);
 
         // Someone else's new character does not take the selection.
         t.roster.merge(

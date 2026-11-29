@@ -109,6 +109,8 @@ pub enum Key {
     PlayActing,
     PlayRulesOffline,
     PlayActionFailed,
+    PlayNoAnswer,
+    PlayNoSystem,
     TableOwner,
     TableOwnerNone,
 }
@@ -280,6 +282,14 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
             "The GM is offline: sheet actions are not available.",
         ),
         Key::PlayActionFailed => ("Действие не выполнено:", "The action did not run:"),
+        Key::PlayNoAnswer => (
+            "Мастер не ответил на действие. Проверьте, что игра у него открыта.",
+            "The GM did not answer the action. Check that their game is open.",
+        ),
+        Key::PlayNoSystem => (
+            "у мастера нет системы правил этого персонажа.",
+            "the GM does not have this character's game system.",
+        ),
         Key::TableOwner => ("Игрок", "Player"),
         Key::TableOwnerNone => ("мастер", "GM"),
         Key::TableChat => ("Чат", "Chat"),

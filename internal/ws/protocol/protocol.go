@@ -820,7 +820,8 @@ type RulesRun struct {
 }
 
 // RulesResult is the data of rules.result: the outcome of a RulesRun.
-// Values, when present, are the character's new editable fields.
+// Values, when present, are the editable fields the action changed; they are
+// merged into the character's current values.
 type RulesResult struct {
 	RequestID string           `json:"requestId"`
 	Label     string           `json:"label"`

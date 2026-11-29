@@ -626,7 +626,7 @@
 | `character.action` (владелец, мастер) | `{ id, actionId }` | ack `{ requestId }`; мастеру — преходящее `rules.run`. Хост правил не поднят или мастер не в сети — `unavailable`. Ждущих действий у игрока — до 10, ответа ждём 30 с |
 | `rules.host` (мастер) | `{ systemId, sheet }` | `rules.sheet { systemId, sheet }` всем. `sheet` — манифест `system.toml` в JSON без скриптов, до 48 КиБ |
 | `character.computed` (мастер) | `{ id, updatedAt, computed }` | если `values` не менялись после `updatedAt` — сохраняется, `character.changed`; иначе ничего (придёт новый расчёт) |
-| `rules.result` (мастер) | `{ requestId, label, lines, rolls, values?, error? }` | при `error` — игроку преходящее `rules.failed { requestId, message }`; иначе `values` (если есть) сохраняются с `character.changed`, итог — `chat.message` с `kind: "action"` от имени игрока. Повторный ответ на тот же `requestId` игнорируется |
+| `rules.result` (мастер) | `{ requestId, label, lines, rolls, values?, error? }`; `error: "no_system"` — у мастера нет системы персонажа, клиент игрока переводит сам | при `error` — игроку преходящее `rules.failed { requestId, message }`; иначе `values` (если есть — только изменённые действием поля) сливаются с текущими значениями, `character.changed`, итог — `chat.message` с `kind: "action"` от имени игрока. Повторный ответ на тот же `requestId` игнорируется |
 
 - `rules.run`: `{ requestId, playerId, actionId, character: Character }` — действие исполняется на значениях из сообщения.
 - В `sync.snapshot` у `game` — `characters` (как выше, никогда не `null`) и `sheet` (`rules.sheet` или `null`, пока клиент мастера не подключился). Лист держится в памяти сервера: после перезапуска его снова присылает клиент мастера.

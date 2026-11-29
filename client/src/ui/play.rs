@@ -20,6 +20,9 @@ use crate::ui::table::Roster;
 use crate::ui::{table, widgets};
 
 const MAX_CHAT: usize = 200;
+/// What the GM's client answers for a character of a system it does not
+/// have; the player's client shows it in its own language.
+pub const NO_SYSTEM: &str = "no_system";
 /// How long a player waits for the GM's client to run an action.
 const ACT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -91,6 +94,7 @@ impl LiveState {
         let mut out = LiveChanges::default();
         if self.acting.is_some_and(|t| t.elapsed() > ACT_TIMEOUT) {
             self.acting = None;
+            self.notice = Some(tr(lang, Key::PlayNoAnswer).to_owned());
         }
         for event in self.live.poll() {
             match event {
@@ -132,6 +136,11 @@ impl LiveState {
                 LiveEvent::RulesRun(r) => out.runs.push(*r),
                 LiveEvent::RulesFailed(message) => {
                     self.acting = None;
+                    let message = if message == NO_SYSTEM {
+                        tr(lang, Key::PlayNoSystem)
+                    } else {
+                        message.as_str()
+                    };
                     self.notice = Some(format!("{} {message}", tr(lang, Key::PlayActionFailed)));
                 }
                 LiveEvent::Presence {
@@ -210,10 +219,7 @@ pub fn serve_rules<'a>(
     }
     for run in runs {
         let outcome = match engine_of(&run.character.system_id) {
-            None => RulesOutcome::Failed(format!(
-                "the GM has no game system {}",
-                run.character.system_id
-            )),
+            None => RulesOutcome::Failed(NO_SYSTEM.to_owned()),
             Some(engine) => run_action(engine, &run, dice),
         };
         live.rules_result(&run.request_id, &outcome);
@@ -231,11 +237,7 @@ fn run_action(engine: &Engine, run: &RulesRun, dice: &mut dyn DiceSource) -> Rul
                 .iter()
                 .find(|a| a.id == run.action_id)
                 .map_or_else(|| run.action_id.clone(), |a| a.label.clone());
-            let changed = (!o.changes.is_empty()).then(|| {
-                let mut v = values.clone();
-                v.extend(o.changes);
-                v
-            });
+            let changed = (!o.changes.is_empty()).then_some(o.changes);
             RulesOutcome::Done {
                 label,
                 lines: o.say,
@@ -720,6 +722,7 @@ fn my_characters(ui: &mut Ui, lang: Lang, state: &mut LiveState) {
         return;
     };
     let id = character.id.clone();
+    let mut deleted = false;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(&character.name)
@@ -746,11 +749,17 @@ fn my_characters(ui: &mut Ui, lang: Lang, state: &mut LiveState) {
             {
                 if state.confirm_delete {
                     state.live.delete_character(&id);
+                    deleted = true;
                 }
                 state.confirm_delete = !state.confirm_delete;
             }
         });
     });
+    if deleted {
+        // Unsaved edits of it must not follow the delete.
+        state.roster.deleted(&id);
+        return;
+    }
     if character.system_id != sheet_of.system_id {
         hint(ui, tr(lang, Key::PlayOtherSystem));
         return;

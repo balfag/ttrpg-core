@@ -279,12 +279,17 @@ func TestPlayerCharacterThroughTheGMRules(t *testing.T) {
 	if run.RequestID != ack.RequestID || run.PlayerID != f.anna.playerID || run.ActionID != "attack" || string(run.Character.Values) != `{"body":5}` {
 		t.Fatalf("run = %+v", run)
 	}
+	// Anna changes a field while the GM's client runs the action: it stays.
+	anna.command(protocol.TypeCharacterUpdate, "u2", `{"id":"`+created.ID+`","name":"Ия","values":{"body":5,"mind":3}}`)
+	anna.expect(protocol.TypeCharacterChanged, nil)
+	anna.expect(protocol.TypeAck, nil)
+	gm.expect(protocol.TypeCharacterChanged, nil)
 	gm.command(protocol.TypeRulesResult, "r1", `{"requestId":"`+run.RequestID+`","label":"Удар","lines":["Ия бьёт"],
 		"rolls":[{"expr":"1d20","total":14,"dice":[{"sides":20,"value":14,"kept":true}]}],"values":{"body":4}}`)
 	for _, c := range []*conn{gm, anna} {
 		var ch protocol.Character
 		c.expect(protocol.TypeCharacterChanged, &ch)
-		if string(ch.Values) != `{"body":4}` {
+		if string(ch.Values) != `{"body":4,"mind":3}` {
 			t.Fatalf("after the action: %s", ch.Values)
 		}
 	}

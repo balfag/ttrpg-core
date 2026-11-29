@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -355,19 +356,21 @@ func (r *Rules) result(ctx context.Context, cmd ws.Command, em ws.Emitter) (any,
 		em.Transient(protocol.TypeRulesFailed, protocol.RulesFailed{RequestID: in.RequestID, Message: in.Error}, toPlayer)
 		return nil, nil
 	}
+	fail := func(message string) {
+		em.Transient(protocol.TypeRulesFailed, protocol.RulesFailed{RequestID: in.RequestID, Message: message}, toPlayer)
+	}
 	if len(bytes.TrimSpace(in.Values)) > 0 {
-		c, err := r.chars.Get(ctx, p.character.ID)
-		if err == nil {
-			c, err = r.chars.Update(ctx, c.ID, c.Name, in.Values)
-		}
+		c, err := r.applyChanges(ctx, p.character.ID, in.Values)
 		switch {
 		case err == nil:
 			em.Emit(Changed(c, ""))
 		case errors.Is(err, ErrNotFound):
 			// Deleted while the action ran: the outcome still goes to the chat.
 		case errors.Is(err, ErrInvalid):
+			fail(err.Error())
 			return nil, commandError(err)
 		default:
+			fail("internal error")
 			return nil, err
 		}
 	}
@@ -376,7 +379,7 @@ func (r *Rules) result(ctx context.Context, cmd ws.Command, em ws.Emitter) (any,
 		Character: p.character.Name, Lines: in.Lines, Rolls: in.Rolls,
 	})
 	if err != nil {
-		em.Transient(protocol.TypeRulesFailed, protocol.RulesFailed{RequestID: in.RequestID, Message: err.Error()}, toPlayer)
+		fail(err.Error())
 		if errors.Is(err, chat.ErrInvalid) {
 			return nil, ws.Errorf(protocol.CodeBadRequest, "%s", err.Error())
 		}
@@ -384,4 +387,29 @@ func (r *Rules) result(ctx context.Context, cmd ws.Command, em ws.Emitter) (any,
 	}
 	em.Emit(chat.Message(m))
 	return nil, nil
+}
+
+// applyChanges merges the fields an action changed into the character's
+// current values, so edits made while the action ran are kept.
+func (r *Rules) applyChanges(ctx context.Context, characterID string, changes json.RawMessage) (Character, error) {
+	var delta map[string]json.RawMessage
+	if err := json.Unmarshal(changes, &delta); err != nil || delta == nil {
+		return Character{}, invalid("values must be a JSON object")
+	}
+	c, err := r.chars.Get(ctx, characterID)
+	if err != nil {
+		return Character{}, err
+	}
+	current := map[string]json.RawMessage{}
+	if err := json.Unmarshal(c.Values, &current); err != nil {
+		return Character{}, fmt.Errorf("read values: %w", err)
+	}
+	for k, v := range delta {
+		current[k] = v
+	}
+	merged, err := json.Marshal(current)
+	if err != nil {
+		return Character{}, err
+	}
+	return r.chars.Update(ctx, c.ID, c.Name, merged)
 }
