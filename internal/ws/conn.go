@@ -7,8 +7,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/balfag/dnd-vtt/internal/auth"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 // conn is one WebSocket connection. Only the read loop touches helloDone and

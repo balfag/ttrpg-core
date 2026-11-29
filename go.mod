@@ -1,4 +1,4 @@
-module github.com/balfag/dnd-vtt
+module github.com/balfag/ttrpg-core
 
 go 1.26.0
 

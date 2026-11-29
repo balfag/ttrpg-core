@@ -15,10 +15,10 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/balfag/dnd-vtt/internal/auth"
-	"github.com/balfag/dnd-vtt/internal/game"
-	"github.com/balfag/dnd-vtt/internal/store"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/game"
+	"github.com/balfag/ttrpg-core/internal/store"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 const (

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/balfag/dnd-vtt/internal/game"
+	"github.com/balfag/ttrpg-core/internal/game"
 )
 
 type gameSessionJSON struct {

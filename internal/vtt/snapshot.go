@@ -3,8 +3,8 @@ package vtt
 import (
 	"context"
 
-	"github.com/balfag/dnd-vtt/internal/ws"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 // FillSnapshot implements ws.SnapshotSource: activeSceneId, scenes and scene.

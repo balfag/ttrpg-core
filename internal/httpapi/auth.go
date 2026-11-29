@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/balfag/dnd-vtt/internal/auth"
-	"github.com/balfag/dnd-vtt/internal/game"
+	"github.com/balfag/ttrpg-core/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/game"
 )
 
 type mePlayerJSON struct {

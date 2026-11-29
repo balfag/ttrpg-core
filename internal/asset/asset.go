@@ -18,7 +18,7 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/balfag/dnd-vtt/internal/id"
+	"github.com/balfag/ttrpg-core/internal/id"
 )
 
 var (

@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/balfag/dnd-vtt/internal/dice"
-	"github.com/balfag/dnd-vtt/internal/ws"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/dice"
+	"github.com/balfag/ttrpg-core/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 // Register adds the scene.*, token.*, fog.*, drawing.*, combat.*, ping and ruler handlers to hub; roller

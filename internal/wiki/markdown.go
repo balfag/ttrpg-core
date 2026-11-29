@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/balfag/dnd-vtt/internal/wiki/doc"
+	"github.com/balfag/ttrpg-core/internal/wiki/doc"
 )
 
 // Linker resolves links while rendering Markdown.

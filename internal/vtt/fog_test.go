@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 func rect(x, y, w, h float64) protocol.Shape {

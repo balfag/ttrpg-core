@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/asset"
-	"github.com/balfag/dnd-vtt/internal/auth"
-	"github.com/balfag/dnd-vtt/internal/chat"
-	"github.com/balfag/dnd-vtt/internal/game"
-	"github.com/balfag/dnd-vtt/internal/vtt"
-	"github.com/balfag/dnd-vtt/internal/wiki"
-	"github.com/balfag/dnd-vtt/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/asset"
+	"github.com/balfag/ttrpg-core/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/chat"
+	"github.com/balfag/ttrpg-core/internal/game"
+	"github.com/balfag/ttrpg-core/internal/vtt"
+	"github.com/balfag/ttrpg-core/internal/wiki"
+	"github.com/balfag/ttrpg-core/internal/ws"
 )
 
 type healthResponse struct {

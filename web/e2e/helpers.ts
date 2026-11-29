@@ -82,8 +82,8 @@ export async function setupGM(browser: Browser): Promise<Signed> {
   const context = await browser.newContext()
   const page = await context.newPage()
   if (gmPassword === undefined) {
-    const setupURL = process.env.DNDVTT_E2E_SETUP_URL
-    if (setupURL === undefined) throw new Error('DNDVTT_E2E_SETUP_URL is not set')
+    const setupURL = process.env.TTRPG_CORE_E2E_SETUP_URL
+    if (setupURL === undefined) throw new Error('TTRPG_CORE_E2E_SETUP_URL is not set')
     const created = password()
     await page.goto(setupURL)
     await page.getByLabel(ru.common.login, { exact: true }).fill(gmLogin)

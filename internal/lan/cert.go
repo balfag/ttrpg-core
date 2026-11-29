@@ -29,7 +29,7 @@ const (
 // every address in hosts; otherwise it creates a new one, writes both files
 // with mode 0600 (dir with 0700) and returns it. The new certificate:
 // ECDSA P-256 key, self-signed, serial 128 random bits, NotBefore now-1h,
-// NotAfter now+397 days, CN "dndvtt", DNSNames ["localhost"],
+// NotAfter now+397 days, CN "ttrpg-core", DNSNames ["localhost"],
 // IPAddresses 127.0.0.1, ::1 and every address of hosts,
 // KeyUsage DigitalSignature, ExtKeyUsage ServerAuth, IsCA false.
 // created reports whether a new certificate was written.
@@ -94,7 +94,7 @@ func createCert(dir string, hosts []string, now time.Time) (tls.Certificate, err
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "dndvtt"},
+		Subject:               pkix.Name{CommonName: "ttrpg-core"},
 		NotBefore:             now.Add(-certBackdated),
 		NotAfter:              now.Add(certLifetime),
 		KeyUsage:              x509.KeyUsageDigitalSignature,

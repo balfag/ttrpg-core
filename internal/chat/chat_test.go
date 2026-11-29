@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/dice"
-	"github.com/balfag/dnd-vtt/internal/ws"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/dice"
+	"github.com/balfag/ttrpg-core/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 func TestRender(t *testing.T) {

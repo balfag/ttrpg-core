@@ -17,7 +17,7 @@ const setupLine = /^First run: create the GM account at (\S+)$/
 
 /** binaryPath returns the server binary under test or throws with a build hint. */
 export function binaryPath(): string {
-  const fromEnv = process.env.DNDVTT_E2E_BIN
+  const fromEnv = process.env.TTRPG_CORE_E2E_BIN
   const bin =
     fromEnv !== undefined && fromEnv !== ''
       ? fromEnv
@@ -26,13 +26,13 @@ export function binaryPath(): string {
           '..',
           '..',
           'out',
-          process.platform === 'win32' ? 'dndvtt.exe' : 'dndvtt',
+          process.platform === 'win32' ? 'ttrpg-core-server.exe' : 'ttrpg-core-server',
         )
   if (!existsSync(bin)) {
     throw new Error(
       `e2e server binary not found: ${bin}. Build it from the repo root: ` +
-        '`pnpm -C web build` then `go build -o out/dndvtt ./cmd/dndvtt` ' +
-        '(or set DNDVTT_E2E_BIN).',
+        '`pnpm -C web build` then `go build -o out/ttrpg-core-server ./cmd/ttrpg-core-server` ' +
+        '(or set TTRPG_CORE_E2E_BIN).',
     )
   }
   return bin
@@ -40,7 +40,7 @@ export function binaryPath(): string {
 
 /** startServer runs the binary with a fresh data dir and waits for the first-run link. */
 export async function startServer(binary: string): Promise<E2EServer> {
-  const dataDir = await mkdtemp(join(tmpdir(), 'dndvtt-e2e-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'ttrpg-core-e2e-'))
   const child = spawn(
     binary,
     [

@@ -10,8 +10,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/balfag/dnd-vtt/internal/game"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/game"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 // addPlayer registers one more participant of the active game.

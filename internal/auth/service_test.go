@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/store"
+	"github.com/balfag/ttrpg-core/internal/store"
 )
 
 type fixture struct {

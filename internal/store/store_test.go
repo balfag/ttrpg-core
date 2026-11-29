@@ -10,7 +10,7 @@ import (
 
 func openStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(context.Background(), filepath.Join(t.TempDir(), "dndvtt.db"))
+	s, err := Open(context.Background(), filepath.Join(t.TempDir(), "ttrpg-core.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestOpenNonASCIIPath(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "dndvtt.db")
+	path := filepath.Join(dir, "ttrpg-core.db")
 
 	s, err := Open(ctx, path)
 	if err != nil {
@@ -66,7 +66,7 @@ func TestPragmasOnEveryConnection(t *testing.T) {
 
 func TestReopen(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "dndvtt.db")
+	path := filepath.Join(t.TempDir(), "ttrpg-core.db")
 
 	s, err := Open(ctx, path)
 	if err != nil {

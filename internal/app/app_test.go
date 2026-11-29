@@ -17,10 +17,10 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/balfag/dnd-vtt/internal/config"
-	"github.com/balfag/dnd-vtt/internal/game"
-	"github.com/balfag/dnd-vtt/internal/store"
-	"github.com/balfag/dnd-vtt/internal/wiki"
+	"github.com/balfag/ttrpg-core/internal/config"
+	"github.com/balfag/ttrpg-core/internal/game"
+	"github.com/balfag/ttrpg-core/internal/store"
+	"github.com/balfag/ttrpg-core/internal/wiki"
 )
 
 func TestNewCreatesDevCampaign(t *testing.T) {
@@ -240,7 +240,7 @@ func TestRunClosesWebSocketsOnShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cookie := "dndvtt_session=" + sessionToken
+	cookie := "ttrpg_core_session=" + sessionToken
 
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx, ln) }()

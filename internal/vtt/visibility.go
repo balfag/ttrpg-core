@@ -3,8 +3,8 @@ package vtt
 import (
 	"slices"
 
-	"github.com/balfag/dnd-vtt/internal/ws"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 // sceneState is what visibility needs to know about a token's scene at emit time.

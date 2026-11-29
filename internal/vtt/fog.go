@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 // Limits of the fog (protocol.md, «Туман»).

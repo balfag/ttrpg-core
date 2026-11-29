@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/balfag/dnd-vtt/internal/wiki/doc"
+	"github.com/balfag/ttrpg-core/internal/wiki/doc"
 )
 
 // querier is what *sql.DB and *sql.Tx share.

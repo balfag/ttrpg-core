@@ -10,8 +10,8 @@ import (
 	"io"
 	"unicode/utf8"
 
-	"github.com/balfag/dnd-vtt/internal/ws"
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 // Limits of the drawings (protocol.md, «Рисунки и шаблоны областей»).

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/ws/protocol"
+	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
 type sourceFunc func(ctx context.Context, v Viewer, campaignID string, t *protocol.SnapshotTable) error

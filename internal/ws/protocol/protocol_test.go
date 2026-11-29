@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/dice"
+	"github.com/balfag/ttrpg-core/internal/dice"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files in testdata")

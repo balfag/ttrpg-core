@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/asset"
+	"github.com/balfag/ttrpg-core/internal/asset"
 )
 
 const emptyPageDoc = `{"type":"doc","content":[{"type":"paragraph"}]}`

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/id"
+	"github.com/balfag/ttrpg-core/internal/id"
 )
 
 func image(assetID string) string {

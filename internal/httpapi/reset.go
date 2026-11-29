@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/balfag/dnd-vtt/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/auth"
 )
 
 // createPasswordReset issues a one-time reset link for a player. The link

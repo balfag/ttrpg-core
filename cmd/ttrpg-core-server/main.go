@@ -1,4 +1,4 @@
-// Command dndvtt is the D&D virtual tabletop server.
+// Command ttrpg-core-server is the TTRPG CORE game server; the Rust client embeds and runs it.
 package main
 
 import (
@@ -15,10 +15,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/app"
-	"github.com/balfag/dnd-vtt/internal/config"
-	"github.com/balfag/dnd-vtt/internal/lan"
-	"github.com/balfag/dnd-vtt/internal/store"
+	"github.com/balfag/ttrpg-core/internal/app"
+	"github.com/balfag/ttrpg-core/internal/config"
+	"github.com/balfag/ttrpg-core/internal/lan"
+	"github.com/balfag/ttrpg-core/internal/store"
 )
 
 // version is set at build time: -ldflags "-X main.version=1.2.3".
@@ -52,7 +52,7 @@ func run() int {
 
 	logger.Info("starting", "version", version, "dataDir", cfg.DataDir, "dev", cfg.Dev)
 
-	dbPath := filepath.Join(cfg.DataDir, "dndvtt.db")
+	dbPath := filepath.Join(cfg.DataDir, "ttrpg-core.db")
 	st, err := store.Open(ctx, dbPath)
 	if err != nil {
 		logger.Error("open database", "path", dbPath, "err", err)

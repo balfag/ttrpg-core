@@ -28,14 +28,14 @@ func TestLoad(t *testing.T) {
 		{
 			name: "env values",
 			env: map[string]string{
-				"DNDVTT_HTTP_ADDR": ":9000", "DNDVTT_DEV": "1", "DNDVTT_LOG_LEVEL": "DEBUG",
+				"TTRPG_CORE_HTTP_ADDR": ":9000", "TTRPG_CORE_DEV": "1", "TTRPG_CORE_LOG_LEVEL": "DEBUG",
 			},
 			want: Config{HTTPAddr: ":9000", Dev: true, LogLevel: slog.LevelDebug},
 		},
 		{
 			name: "flag overrides env",
 			args: []string{"-http-addr=:8000"},
-			env:  map[string]string{"DNDVTT_HTTP_ADDR": ":9000"},
+			env:  map[string]string{"TTRPG_CORE_HTTP_ADDR": ":9000"},
 			want: Config{HTTPAddr: ":8000", LogLevel: slog.LevelInfo},
 		},
 		{
@@ -44,16 +44,16 @@ func TestLoad(t *testing.T) {
 			want: Config{HTTPAddr: ":7777", Dev: true, LogLevel: slog.LevelWarn},
 		},
 		{name: "tls flag", args: []string{"-tls=off"}, want: Config{HTTPAddr: ":7777", LogLevel: slog.LevelInfo, TLS: "off"}},
-		{name: "tls env", env: map[string]string{"DNDVTT_TLS": "off"}, want: Config{HTTPAddr: ":7777", LogLevel: slog.LevelInfo, TLS: "off"}},
+		{name: "tls env", env: map[string]string{"TTRPG_CORE_TLS": "off"}, want: Config{HTTPAddr: ":7777", LogLevel: slog.LevelInfo, TLS: "off"}},
 		{
 			name: "tls flag overrides env",
 			args: []string{"-tls=auto"},
-			env:  map[string]string{"DNDVTT_TLS": "off"},
+			env:  map[string]string{"TTRPG_CORE_TLS": "off"},
 			want: Config{HTTPAddr: ":7777", LogLevel: slog.LevelInfo},
 		},
 		{name: "bad tls flag", args: []string{"-tls=x"}, wantErr: true},
-		{name: "bad tls env", env: map[string]string{"DNDVTT_TLS": "on"}, wantErr: true},
-		{name: "bad DNDVTT_DEV", env: map[string]string{"DNDVTT_DEV": "maybe"}, wantErr: true},
+		{name: "bad tls env", env: map[string]string{"TTRPG_CORE_TLS": "on"}, wantErr: true},
+		{name: "bad TTRPG_CORE_DEV", env: map[string]string{"TTRPG_CORE_DEV": "maybe"}, wantErr: true},
 		{name: "bad log level", args: []string{"-log-level=loud"}, wantErr: true},
 		{name: "empty http addr", args: []string{"-http-addr="}, wantErr: true},
 		{name: "unknown flag", args: []string{"-nope"}, wantErr: true},
@@ -91,7 +91,7 @@ func TestLoad(t *testing.T) {
 
 func TestLoadDataDirFromEnv(t *testing.T) {
 	dir := t.TempDir()
-	got, err := Load(nil, env(map[string]string{"DNDVTT_DATA_DIR": dir}))
+	got, err := Load(nil, env(map[string]string{"TTRPG_CORE_DATA_DIR": dir}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,10 +138,10 @@ func TestLoadOpenBrowser(t *testing.T) {
 	}{
 		{name: "default", want: true},
 		{name: "dev disables it", args: []string{"-dev"}, want: false},
-		{name: "env overrides dev default", args: []string{"-dev"}, env: map[string]string{"DNDVTT_OPEN_BROWSER": "1"}, want: true},
-		{name: "flag overrides env", args: []string{"-open-browser=false"}, env: map[string]string{"DNDVTT_OPEN_BROWSER": "1"}, want: false},
+		{name: "env overrides dev default", args: []string{"-dev"}, env: map[string]string{"TTRPG_CORE_OPEN_BROWSER": "1"}, want: true},
+		{name: "flag overrides env", args: []string{"-open-browser=false"}, env: map[string]string{"TTRPG_CORE_OPEN_BROWSER": "1"}, want: false},
 		{name: "flag enables it in dev", args: []string{"-dev", "-open-browser"}, want: true},
-		{name: "bad env", env: map[string]string{"DNDVTT_OPEN_BROWSER": "maybe"}, wantErr: true},
+		{name: "bad env", env: map[string]string{"TTRPG_CORE_OPEN_BROWSER": "maybe"}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

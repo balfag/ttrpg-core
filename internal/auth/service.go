@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/balfag/dnd-vtt/internal/id"
+	"github.com/balfag/ttrpg-core/internal/id"
 )
 
 // Errors returned by Service. Callers compare with errors.Is.

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/balfag/dnd-vtt/internal/id"
-	"github.com/balfag/dnd-vtt/internal/wiki/doc"
+	"github.com/balfag/ttrpg-core/internal/id"
+	"github.com/balfag/ttrpg-core/internal/wiki/doc"
 )
 
 // record inserts a record row under the database.
