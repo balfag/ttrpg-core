@@ -19,6 +19,7 @@ import (
 
 	"github.com/balfag/ttrpg-core/internal/asset"
 	"github.com/balfag/ttrpg-core/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/character"
 	"github.com/balfag/ttrpg-core/internal/chat"
 	"github.com/balfag/ttrpg-core/internal/config"
 	"github.com/balfag/ttrpg-core/internal/dice"
@@ -48,6 +49,7 @@ type App struct {
 	vtt     *vtt.Service
 	wiki    *wiki.Service
 	chat    *chat.Service
+	chars   *character.Service
 
 	out         io.Writer              // where the sign-in link is printed; os.Stdout in New
 	openBrowser func(url string) error // openURL in New
@@ -75,6 +77,7 @@ func New(cfg config.Config, logger *slog.Logger, version string, db *sql.DB) (*A
 	vtt.Register(hub, vttSvc, dice.CryptoRoller())
 	hub.AddSnapshotSource(vttSvc)
 	chatSvc := chat.NewService(db, chat.Options{})
+	charSvc := character.NewService(db, character.Options{})
 	chat.Register(hub, chatSvc, dice.CryptoRoller())
 	hub.AddSnapshotSource(chatSvc)
 	return &App{
@@ -88,6 +91,7 @@ func New(cfg config.Config, logger *slog.Logger, version string, db *sql.DB) (*A
 		vtt:         vttSvc,
 		wiki:        wiki.NewService(db, wiki.Options{}),
 		chat:        chatSvc,
+		chars:       charSvc,
 		out:         os.Stdout,
 		openBrowser: openURL,
 	}, nil
@@ -109,6 +113,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener) error {
 			VTT:      a.vtt,
 			Wiki:     a.wiki,
 			Chat:     a.chat,
+			Chars:    a.chars,
 			TLS:      a.cfg.TLS == "auto",
 			LANHosts: lan.Hosts,
 		}),

@@ -396,6 +396,17 @@ func playerInfo(p game.Player, online bool) protocol.PlayerInfo {
 // connections switch to the new game and get a fresh snapshot.
 func (h *Hub) GameStarted(ctx context.Context) { h.gameChanged(ctx) }
 
+// EmitToCampaign sends the event r describes to the connections of the
+// active game if it is a game of campaignID; otherwise nobody is connected
+// to that campaign and there is nothing to send.
+func (h *Hub) EmitToCampaign(campaignID string, r Renderer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.state.campaignID == campaignID {
+		h.emitLocked(r)
+	}
+}
+
 // GameEnded is called after the active game session ends: players are closed
 // with 4004, GM connections get a fresh snapshot without a game.
 func (h *Hub) GameEnded(ctx context.Context) { h.gameChanged(ctx) }

@@ -4,7 +4,7 @@
 //! `NdM`, optionally followed by `khK` (keep the K highest) or `klK` (keep
 //! the K lowest). Spaces are ignored.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Upper bounds that keep a script from rolling a million dice.
 const MAX_DICE: u32 = 100;
@@ -62,7 +62,7 @@ impl DiceSource for ScriptedDice {
 }
 
 /// One rolled expression.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Roll {
     /// The expression as written.
     pub expr: String,
@@ -71,7 +71,7 @@ pub struct Roll {
     pub dice: Vec<Die>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Die {
     pub sides: u32,
     pub value: u32,

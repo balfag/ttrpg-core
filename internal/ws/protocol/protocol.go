@@ -617,6 +617,33 @@ type ChatMessage struct {
 	Roll           *ChatRoll `json:"roll,omitempty"` // roll only
 
 	Handout *ChatHandout `json:"handout,omitempty"` // handout only
+	Action  *ChatAction  `json:"action,omitempty"`  // action only
+}
+
+// ChatAction is the outcome of an action on a character sheet. The GM's
+// client runs the game system's script and the server stores what it
+// reported (ADR-0016).
+type ChatAction struct {
+	SystemID  string           `json:"systemId"`
+	ActionID  string           `json:"actionId"`
+	Label     string           `json:"label"`     // the action's label
+	Character string           `json:"character"` // character name, may be empty
+	Lines     []string         `json:"lines"`     // what the script said, never null
+	Rolls     []ChatActionRoll `json:"rolls"`     // never null
+}
+
+// ChatActionRoll is one dice expression rolled by an action script.
+type ChatActionRoll struct {
+	Expr  string          `json:"expr"`
+	Total int64           `json:"total"`
+	Dice  []ChatActionDie `json:"dice"`
+}
+
+// ChatActionDie is one die of a ChatActionRoll; Kept is false when kh/kl dropped it.
+type ChatActionDie struct {
+	Sides int  `json:"sides"`
+	Value int  `json:"value"`
+	Kept  bool `json:"kept"`
 }
 
 // TypeHandoutShow shows a fragment of a wiki page to the players (GM only).

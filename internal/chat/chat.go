@@ -32,6 +32,9 @@ const (
 	maxRecipients   = 20
 	snapshotLimit   = 50
 	maxHistory      = 100
+	maxActionLines  = 100
+	maxActionRolls  = 50
+	maxActionDice   = 100
 )
 
 // Kinds and visibilities of a message.
@@ -39,6 +42,7 @@ const (
 	kindText    = "text"
 	kindRoll    = "roll"
 	kindHandout = "handout"
+	kindAction  = "action"
 
 	visPublic  = "public"
 	visPrivate = "private"
@@ -250,6 +254,61 @@ func (s *Service) SendRoll(ctx context.Context, campaignID, gameSessionID, autho
 	return s.insert(ctx, m, campaignID, gameSessionID, payload, nil)
 }
 
+// SendAction stores the outcome of a sheet action that the GM's client ran.
+// authorID may be empty when the GM has no participant row yet.
+func (s *Service) SendAction(ctx context.Context, campaignID, gameSessionID, authorID string, a protocol.ChatAction) (protocol.ChatMessage, error) {
+	a.Label = strings.TrimSpace(a.Label)
+	a.Character = strings.TrimSpace(a.Character)
+	switch {
+	case a.SystemID == "" || len(a.SystemID) > 64 || a.ActionID == "" || len(a.ActionID) > 64:
+		return protocol.ChatMessage{}, invalid("systemId and actionId must be 1..64 characters")
+	case utf8.RuneCountInString(a.Label) < 1 || utf8.RuneCountInString(a.Label) > maxLabelRunes:
+		return protocol.ChatMessage{}, invalid("label must be 1..%d characters", maxLabelRunes)
+	case utf8.RuneCountInString(a.Character) > maxLabelRunes:
+		return protocol.ChatMessage{}, invalid("character must be at most %d characters", maxLabelRunes)
+	case len(a.Lines) > maxActionLines || len(a.Rolls) > maxActionRolls:
+		return protocol.ChatMessage{}, invalid("at most %d lines and %d rolls", maxActionLines, maxActionRolls)
+	}
+	for _, line := range a.Lines {
+		if utf8.RuneCountInString(line) > maxTextRunes {
+			return protocol.ChatMessage{}, invalid("a line must be at most %d characters", maxTextRunes)
+		}
+	}
+	for _, r := range a.Rolls {
+		if len(r.Expr) > maxLabelRunes || len(r.Dice) > maxActionDice {
+			return protocol.ChatMessage{}, invalid("a roll has at most %d dice", maxActionDice)
+		}
+		for _, d := range r.Dice {
+			if d.Sides < 2 || d.Value < 1 || d.Value > d.Sides {
+				return protocol.ChatMessage{}, invalid("a die shows 1..sides")
+			}
+		}
+	}
+	if a.Lines == nil {
+		a.Lines = []string{}
+	}
+	if a.Rolls == nil {
+		a.Rolls = []protocol.ChatActionRoll{}
+	}
+	for i := range a.Rolls {
+		if a.Rolls[i].Dice == nil {
+			a.Rolls[i].Dice = []protocol.ChatActionDie{}
+		}
+	}
+	payload, err := json.Marshal(a)
+	if err != nil {
+		return protocol.ChatMessage{}, err
+	}
+	m := protocol.ChatMessage{Kind: kindAction, Visibility: visPublic, Action: &a}
+	if authorID != "" {
+		m.AuthorPlayerID = &authorID
+	}
+	return s.insert(ctx, m, campaignID, gameSessionID, payload, nil)
+}
+
+// Message is the renderer of a chat.message event for m.
+func Message(m protocol.ChatMessage) ws.Renderer { return message(m) }
+
 // insert completes m with an id and a time and stores it. The message it returns is complete.
 func (s *Service) insert(ctx context.Context, m protocol.ChatMessage, campaignID, gameSessionID string, payload []byte, assets []string) (protocol.ChatMessage, error) {
 	m.ID = id.New()
@@ -377,6 +436,14 @@ func decodePayload(m *protocol.ChatMessage, raw string) error {
 			return fmt.Errorf("decode handout of %s: %w", m.ID, err)
 		}
 		m.Handout = &h
+		return nil
+	}
+	if m.Kind == kindAction {
+		var a protocol.ChatAction
+		if err := json.Unmarshal([]byte(raw), &a); err != nil {
+			return fmt.Errorf("decode action of %s: %w", m.ID, err)
+		}
+		m.Action = &a
 		return nil
 	}
 	if m.Kind == kindRoll {

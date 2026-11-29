@@ -38,8 +38,13 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 ```
 
 ### Campaign
-`id, name, created_at, active_scene_id?, settings JSON`
-`name` — от 1 до 200 символов.
+`id, name, created_at, active_scene_id?, settings JSON, system_id?`
+`name` — от 1 до 200 символов. `system_id` (M13) — id пакета игровой системы (`^[a-z][a-z0-9_-]{0,63}$`); сам пакет лежит у мастера в `data/systems/`, сервер его не читает.
+
+### Character (M13)
+`id, campaign_id, system_id, name, field_values JSON, created_at, updated_at`
+
+Персонаж по пакету системы. `field_values` — объект «id поля → число, строка или bool», до 64 КиБ и 500 полей, текст до 4000 символов; смысл полей знает только пакет. `name` — 1–100 символов. До 500 персонажей на кампанию; `campaign_id` → `campaign(id)` `ON DELETE CASCADE`.
 
 ### Аккаунты и игровые сессии
 
@@ -102,10 +107,10 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 ### ChatMessage
 `id, campaign_id, game_session_id?, author_player_id?, kind, visibility, recipients JSON, payload JSON, created_at`
 
-- `kind` — `text` \| `roll` \| `system` \| `handout` (M3); `visibility` — `public` \| `private` \| `gm` \| `self` \| `blind` (`private` — только для `text` и `handout`; `gm`/`self`/`blind` — только для `roll`; у `handout` — только `public` или `private`).
+- `kind` — `text` \| `roll` \| `system` \| `handout` (M3) \| `action` (M13, только `public`); `visibility` — `public` \| `private` \| `gm` \| `self` \| `blind` (`private` — только для `text` и `handout`; `gm`/`self`/`blind` — только для `roll`; у `handout` — только `public` или `private`).
 - `author_player_id` → `player(id)`; пуст у `system`. `game_session_id` → `game_session(id)` `ON DELETE SET NULL` — в какой игре написано.
 - `recipients` — массив `playerId` (1–20) для `private`, иначе `[]`.
-- `payload`: для `text`/`system` — `{text}` (1–2000 символов); для `roll` — `{formula, label, result}`, где `result` — `dice.Result` целиком: бросок можно показать и проверить потом; для `handout` — `{title, content}` (`title` 0–200 символов, `content` — фрагмент по схеме вики v1, до 48 КиБ).
+- `payload`: для `text`/`system` — `{text}` (1–2000 символов); для `roll` — `{formula, label, result}`, где `result` — `dice.Result` целиком: бросок можно показать и проверить потом; для `handout` — `{title, content}` (`title` 0–200 символов, `content` — фрагмент по схеме вики v1, до 48 КиБ); для `action` — `{systemId, actionId, label, character, lines, rolls}`: итог действия с листа, посчитанный клиентом мастера.
 - `chat_message_asset: message_id, asset_id` (M3) — изображения handout'а: первичный ключ `(message_id, asset_id)`, `message_id` → `chat_message(id)` `ON DELETE CASCADE`, `asset_id` → `asset(id)` `ON DELETE RESTRICT`; по ней сервер проверяет доступ игрока к ассету.
 - Индекс `(campaign_id, id)`: история читается страницами по убыванию `id` (ULID сортируется по времени).
 - Видимость при чтении — правила протокола; фильтр применяется к каждой строке на сервере.

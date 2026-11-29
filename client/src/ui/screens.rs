@@ -12,6 +12,7 @@ use crate::ui::widgets;
 pub struct CampaignSummary {
     pub id: String,
     pub name: String,
+    pub system_id: Option<String>,
 }
 
 /// What the campaigns screen asks the app to do.
@@ -234,8 +235,9 @@ pub struct GameView {
     pub tool: Tool,
 }
 
-/// Canvas filling the main panel with the tool bar floating at the bottom.
-pub fn game(ui: &mut Ui, lang: Lang, view: &mut GameView, panel: Rect) {
+/// Canvas filling the main panel with the tool bar floating at the bottom of
+/// `free`, the part of the panel no side panel covers.
+pub fn game(ui: &mut Ui, lang: Lang, view: &mut GameView, panel: Rect, free: Rect) {
     view.canvas.show(ui, panel);
 
     // Lay the tools out once off-screen to learn their width, then centre the bar.
@@ -255,8 +257,8 @@ pub fn game(ui: &mut Ui, lang: Lang, view: &mut GameView, panel: Rect) {
     let width = content.max(size::TOOLBAR_MIN_WIDTH);
     let bar = Rect::from_center_size(
         pos2(
-            panel.center().x,
-            panel.bottom() - size::GUTTER - size::TOOLBAR_HEIGHT / 2.0,
+            free.center().x,
+            free.bottom() - size::GUTTER - size::TOOLBAR_HEIGHT / 2.0,
         ),
         vec2(width, size::TOOLBAR_HEIGHT),
     );

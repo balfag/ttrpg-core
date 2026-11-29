@@ -19,6 +19,7 @@ import (
 
 	"github.com/balfag/ttrpg-core/internal/asset"
 	"github.com/balfag/ttrpg-core/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/character"
 	"github.com/balfag/ttrpg-core/internal/chat"
 	"github.com/balfag/ttrpg-core/internal/game"
 	"github.com/balfag/ttrpg-core/internal/store"
@@ -85,6 +86,7 @@ func newAPIFixtureWithAssets(t *testing.T, opts asset.Options) *apiFixture {
 		VTT:     f.vtt,
 		Wiki:    wiki.NewService(f.db, wiki.Options{Now: now}),
 		Chat:    f.chat,
+		Chars:   character.NewService(f.db, character.Options{Now: now}),
 		Now:     now,
 	}
 	f.h = NewRouter(f.deps)
