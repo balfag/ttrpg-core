@@ -35,6 +35,8 @@ pub mod color {
     pub const ON_PRIMARY: Color32 = SURFACE;
     /// Empty cover image.
     pub const PLACEHOLDER: Color32 = Color32::from_rgb(0xD9, 0xD9, 0xD9);
+    /// Error text.
+    pub const DANGER: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x6B);
     /// Canvas grid lines: white at 7 %.
     pub const GRID: Color32 = Color32::from_rgba_premultiplied(18, 18, 18, 18);
 }

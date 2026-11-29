@@ -31,6 +31,7 @@ pub enum Key {
     NavSystems,
     NavSettings,
     CampaignsEmpty,
+    CampaignsEmptyHint,
     CampaignsNew,
     SystemsEmpty,
     SettingsLanguage,
@@ -41,6 +42,17 @@ pub enum Key {
     ToolPing,
     ToolDraw,
     ToolFog,
+    StatusStarting,
+    StatusFailed,
+    StatusLogHint,
+    NewCampaignTitle,
+    NewCampaignName,
+    NewCampaignHint,
+    Cancel,
+    Create,
+    ErrorCampaignName,
+    ErrorNetwork,
+    ErrorRejected,
 }
 
 /// Translated string for `key`.
@@ -50,6 +62,10 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::NavSystems => ("Системы", "Systems"),
         Key::NavSettings => ("Настройки", "Settings"),
         Key::CampaignsEmpty => ("Кампаний пока нет", "No campaigns yet"),
+        Key::CampaignsEmptyHint => (
+            "Создайте первую кнопкой «Новая» внизу",
+            "Create the first one with the New button below",
+        ),
         Key::CampaignsNew => ("НОВАЯ", "NEW"),
         Key::SystemsEmpty => ("Игровых систем пока нет", "No game systems yet"),
         Key::SettingsLanguage => ("Язык интерфейса", "Interface language"),
@@ -60,6 +76,32 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         Key::ToolPing => ("Пинг", "Ping"),
         Key::ToolDraw => ("Рисунок", "Draw"),
         Key::ToolFog => ("Туман", "Fog"),
+        Key::StatusStarting => (
+            "Запускаем сервер кампаний…",
+            "Starting the campaign server…",
+        ),
+        Key::StatusFailed => (
+            "Не удалось запустить сервер кампаний",
+            "The campaign server did not start",
+        ),
+        Key::StatusLogHint => ("Подробности в журнале", "Details are in the log"),
+        Key::NewCampaignTitle => ("Новая кампания", "New campaign"),
+        Key::NewCampaignName => ("Название", "Name"),
+        Key::NewCampaignHint => (
+            "Например, Тени над Вельдом",
+            "For example, Shadows over Veld",
+        ),
+        Key::Cancel => ("Отмена", "Cancel"),
+        Key::Create => ("Создать", "Create"),
+        Key::ErrorCampaignName => (
+            "Название — от 1 до 200 символов",
+            "The name must be 1 to 200 characters",
+        ),
+        Key::ErrorNetwork => (
+            "Сервер не ответил. Попробуйте ещё раз",
+            "The server did not answer. Try again",
+        ),
+        Key::ErrorRejected => ("Сервер отклонил запрос", "The server rejected the request"),
     };
     match lang {
         Lang::Ru => ru,

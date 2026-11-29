@@ -174,3 +174,33 @@ pub fn empty_state(ui: &Ui, rect: Rect, text: &str) {
         color::TEXT_MUTED,
     );
 }
+
+/// Status message centred in `rect`, with an optional muted detail line.
+pub fn status(ui: &Ui, rect: Rect, text: &str, detail: Option<&str>) {
+    let painter = ui.painter();
+    let body = TextStyle::Body.resolve(ui.style());
+    let offset = if detail.is_some() { 12.0 } else { 0.0 };
+    painter.text(
+        rect.center() - vec2(0.0, offset),
+        Align2::CENTER_CENTER,
+        text,
+        body,
+        color::TEXT,
+    );
+    if let Some(detail) = detail {
+        painter.text(
+            rect.center() + vec2(0.0, offset),
+            Align2::CENTER_CENTER,
+            detail,
+            TextStyle::Small.resolve(ui.style()),
+            color::TEXT_MUTED,
+        );
+    }
+}
+
+/// Light filled button for the main action of a dialog.
+pub fn primary_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(label).color(color::ON_PRIMARY))
+        .fill(color::TEXT)
+        .stroke(Stroke::NONE)
+}

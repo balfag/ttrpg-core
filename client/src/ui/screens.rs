@@ -21,13 +21,43 @@ pub enum CampaignsAction {
     CreateNew,
 }
 
-/// Grid of campaign cards with the primary "new" button at the bottom.
-pub fn campaigns(ui: &mut Ui, lang: Lang, list: &[CampaignSummary]) -> Option<CampaignsAction> {
-    let area = ui.max_rect();
-    let mut action = None;
+/// Where the campaign list comes from.
+pub enum CampaignsState<'a> {
+    /// The embedded server is starting.
+    Starting,
+    /// It failed to start; `log` is where the details are.
+    Failed {
+        log: &'a std::path::Path,
+    },
+    Ready(&'a [CampaignSummary]),
+}
 
+/// Grid of campaign cards with the primary "new" button at the bottom.
+pub fn campaigns(ui: &mut Ui, lang: Lang, state: CampaignsState<'_>) -> Option<CampaignsAction> {
+    let area = ui.max_rect();
+    let list = match state {
+        CampaignsState::Starting => {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+            widgets::status(ui, area, tr(lang, Key::StatusStarting), None);
+            return None;
+        }
+        CampaignsState::Failed { log } => {
+            let detail = format!("{}: {}", tr(lang, Key::StatusLogHint), log.display());
+            widgets::status(ui, area, tr(lang, Key::StatusFailed), Some(&detail));
+            return None;
+        }
+        CampaignsState::Ready(list) => list,
+    };
+
+    let mut action = None;
     if list.is_empty() {
-        widgets::empty_state(ui, area, tr(lang, Key::CampaignsEmpty));
+        widgets::status(
+            ui,
+            area,
+            tr(lang, Key::CampaignsEmpty),
+            Some(tr(lang, Key::CampaignsEmptyHint)),
+        );
     } else {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -48,6 +78,95 @@ pub fn campaigns(ui: &mut Ui, lang: Lang, list: &[CampaignSummary]) -> Option<Ca
     let center = pos2(area.center().x, area.bottom() - size::PILL_HEIGHT / 2.0);
     if widgets::pill_button(ui, center, tr(lang, Key::CampaignsNew)).clicked() {
         action = Some(CampaignsAction::CreateNew);
+    }
+    action
+}
+
+/// State of the "new campaign" dialog.
+#[derive(Debug, Default)]
+pub struct NewCampaignDialog {
+    pub name: String,
+    /// Waiting for the server.
+    pub busy: bool,
+    pub error: Option<Key>,
+}
+
+/// What the dialog asks the app to do this frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogAction {
+    Submit(String),
+    Close,
+}
+
+/// Longest campaign name the server accepts, in characters.
+pub const MAX_CAMPAIGN_NAME: usize = 200;
+
+/// Trimmed name if the server would accept it.
+pub fn valid_campaign_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    let len = name.chars().count();
+    (1..=MAX_CAMPAIGN_NAME)
+        .contains(&len)
+        .then(|| name.to_owned())
+}
+
+pub fn new_campaign_dialog(
+    ctx: &egui::Context,
+    lang: Lang,
+    dialog: &mut NewCampaignDialog,
+) -> Option<DialogAction> {
+    let mut action = None;
+    let frame = widgets::main_panel_frame().inner_margin(egui::Margin::same(20));
+    let modal = egui::Modal::new(egui::Id::unique("new_campaign"))
+        .frame(frame)
+        .backdrop_color(egui::Color32::from_black_alpha(160))
+        .show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(
+                egui::RichText::new(tr(lang, Key::NewCampaignTitle))
+                    .heading()
+                    .color(color::TEXT),
+            );
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(tr(lang, Key::NewCampaignName)).color(color::TEXT_MUTED));
+            let edit = ui.add_enabled(
+                !dialog.busy,
+                egui::TextEdit::singleline(&mut dialog.name)
+                    .hint_text(tr(lang, Key::NewCampaignHint))
+                    .char_limit(MAX_CAMPAIGN_NAME)
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(10, 8)),
+            );
+            if !edit.has_focus() && !dialog.busy && dialog.name.is_empty() {
+                edit.request_focus();
+            }
+            if edit.changed() {
+                dialog.error = None;
+            }
+            if let Some(error) = dialog.error {
+                ui.label(egui::RichText::new(tr(lang, error)).color(color::DANGER));
+            }
+            ui.add_space(6.0);
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let create =
+                    ui.add_enabled(!dialog.busy, widgets::primary_button(tr(lang, Key::Create)));
+                if (create.clicked() || enter) && !dialog.busy {
+                    match valid_campaign_name(&dialog.name) {
+                        Some(name) => action = Some(DialogAction::Submit(name)),
+                        None => dialog.error = Some(Key::ErrorCampaignName),
+                    }
+                }
+                if ui
+                    .add_enabled(!dialog.busy, egui::Button::new(tr(lang, Key::Cancel)))
+                    .clicked()
+                {
+                    action = Some(DialogAction::Close);
+                }
+            });
+        });
+    if modal.should_close() && !dialog.busy && action.is_none() {
+        action = Some(DialogAction::Close);
     }
     action
 }
@@ -153,4 +272,17 @@ pub fn game(ui: &mut Ui, lang: Lang, view: &mut GameView, panel: Rect) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn campaign_names_are_trimmed_and_bounded() {
+        assert_eq!(valid_campaign_name("  Башня  "), Some("Башня".to_owned()));
+        assert_eq!(valid_campaign_name("   "), None);
+        assert!(valid_campaign_name(&"я".repeat(MAX_CAMPAIGN_NAME)).is_some());
+        assert!(valid_campaign_name(&"я".repeat(MAX_CAMPAIGN_NAME + 1)).is_none());
+    }
 }
