@@ -20,10 +20,11 @@
 - [wiki-screen.md](design/wiki-screen.md): вики и рабочая область
 
 ## Системы
+- [authoring.md](systems/authoring.md): как написать игровую систему (пакет, Luau, тесты, MCP для ИИ-агентов)
 - [vtt.md](systems/vtt.md): виртуальный стол
-- [character-sheet.md](systems/character-sheet.md): лист персонажа (черновик)
+- [character-sheet.md](systems/character-sheet.md): лист персонажа (черновик до ADR-0016; формат пакета теперь — в authoring.md)
 - [gm-wiki.md](systems/gm-wiki.md): вики мастера
-- [mcp-server.md](systems/mcp-server.md): MCP-сервер для ИИ-ассистента мастера (черновик)
+- [mcp-server.md](systems/mcp-server.md): MCP-инструменты для ведения игры (черновик; авторство систем уже есть в `ttrpg-core.exe mcp`)
 - [content-library.md](systems/content-library.md): общая библиотека контента на GitHub (черновик)
 
 ## Решения (ADR)

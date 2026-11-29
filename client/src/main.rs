@@ -7,9 +7,11 @@ mod api;
 mod app;
 mod backend;
 mod i18n;
+mod mcp;
 mod paths;
 mod server;
 mod settings;
+mod system;
 mod theme;
 mod ui;
 
@@ -20,10 +22,18 @@ use crate::app::{App, LaunchOptions};
 use crate::paths::DataDirs;
 
 fn main() -> Result<()> {
-    let opts = LaunchOptions::parse(std::env::args().skip(1))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let dirs = DataDirs::beside_exe()?;
     dirs.create_all()
         .with_context(|| format!("create data folder {}", dirs.root.display()))?;
+    if args.first().map(String::as_str) == Some("mcp") {
+        // `ttrpg-core.exe mcp`: MCP server on stdio for AI agents writing systems.
+        return mcp::serve(&dirs.systems);
+    }
+    let opts = LaunchOptions::parse(args)?;
+    if let Err(err) = system::template::install_example_if_empty(&dirs.systems) {
+        eprintln!("install the example system: {err:#}");
+    }
 
     // Libraries and child processes that need scratch space must not leave
     // the app folder, so point the temp variables into it.

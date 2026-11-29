@@ -53,6 +53,15 @@ pub enum Key {
     ErrorCampaignName,
     ErrorNetwork,
     ErrorRejected,
+    SystemsAgent,
+    SystemsAgentHint,
+    SystemsReset,
+    SystemsTests,
+    SystemsProblems,
+    SystemsLog,
+    SystemsLogEmpty,
+    Copy,
+    Copied,
 }
 
 /// Translated string for `key`.
@@ -102,6 +111,21 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
             "The server did not answer. Try again",
         ),
         Key::ErrorRejected => ("Сервер отклонил запрос", "The server rejected the request"),
+        Key::SystemsAgent => ("ИИ-агент", "AI agent"),
+        Key::SystemsAgentHint => (
+            "Добавьте эту команду как MCP-сервер в Claude Code или другой агент — он сможет писать и проверять системы.",
+            "Add this command as an MCP server in Claude Code or another agent so it can write and check systems.",
+        ),
+        Key::SystemsReset => ("Сбросить лист", "Reset sheet"),
+        Key::SystemsTests => ("Тесты", "Tests"),
+        Key::SystemsProblems => ("Проблемы в пакете", "Package problems"),
+        Key::SystemsLog => ("Журнал", "Log"),
+        Key::SystemsLogEmpty => (
+            "Нажмите действие на листе — результат появится здесь.",
+            "Press an action on the sheet; its result shows up here.",
+        ),
+        Key::Copy => ("Копировать", "Copy"),
+        Key::Copied => ("Скопировано", "Copied"),
     };
     match lang {
         Lang::Ru => ru,

@@ -22,6 +22,8 @@ pub struct DataDirs {
     pub logs: PathBuf,
     /// Replacement for the system temp directory, for this process and its children.
     pub tmp: PathBuf,
+    /// Game system packages, one folder each.
+    pub systems: PathBuf,
 }
 
 impl DataDirs {
@@ -43,6 +45,7 @@ impl DataDirs {
             runtime: root.join("runtime"),
             logs: root.join("logs"),
             tmp: root.join("tmp"),
+            systems: root.join("systems"),
             root,
         }
     }
@@ -55,6 +58,7 @@ impl DataDirs {
             &self.runtime,
             &self.logs,
             &self.tmp,
+            &self.systems,
         ] {
             std::fs::create_dir_all(dir)?;
         }
@@ -82,6 +86,7 @@ mod tests {
             &dirs.runtime,
             &dirs.logs,
             &dirs.tmp,
+            &dirs.systems,
         ] {
             assert!(
                 dir.starts_with(base.join("data")),
