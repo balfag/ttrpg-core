@@ -115,6 +115,7 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/campaigns/{id}/characters", a.createCharacter)
 	mux.HandleFunc("PUT /api/characters/{id}", a.updateCharacter)
 	mux.HandleFunc("DELETE /api/characters/{id}", a.deleteCharacter)
+	mux.HandleFunc("PUT /api/characters/{id}/owner", a.setCharacterOwner)
 	mux.HandleFunc("POST /api/campaigns/{id}/actions", a.postAction)
 	mux.HandleFunc("GET /api/campaigns/{id}/chat", a.getChat)
 	mux.HandleFunc("GET /api/campaigns", a.listCampaigns)

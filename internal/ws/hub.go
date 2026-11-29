@@ -262,6 +262,18 @@ func (h *Hub) Online() map[string]bool {
 	return h.onlineLocked()
 }
 
+// GMOnline reports whether a GM connection follows the active game.
+func (h *Hub) GMOnline() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for cn := range h.conns {
+		if cn.acc.IsGM && cn.subscribed {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Hub) onlineLocked() map[string]bool {
 	out := make(map[string]bool, len(h.conns))
 	for cn := range h.conns {
@@ -352,7 +364,7 @@ func (h *Hub) snapshotLocked(ctx context.Context, cn *conn) (protocol.Snapshot, 
 		infos = append(infos, playerInfo(p, online[p.ID]))
 	}
 	// An empty table first; the sources fill their parts of it in order.
-	table := protocol.SnapshotTable{Scenes: []protocol.SceneListItem{}, Chat: []protocol.ChatMessage{}}
+	table := protocol.SnapshotTable{Scenes: []protocol.SceneListItem{}, Chat: []protocol.ChatMessage{}, Characters: []protocol.Character{}}
 	for _, src := range h.snapshotSources {
 		if err := src.FillSnapshot(ctx, viewerLocked(cn), h.state.campaignID, &table); err != nil {
 			return protocol.Snapshot{}, err

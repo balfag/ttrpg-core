@@ -605,12 +605,32 @@
 | `POST /api/campaigns/{id}/characters` `{ "systemId", "name", "values"? }` | `201 Character` |
 | `PUT /api/characters/{id}` `{ "name", "values" }` | `200 Character`; значения заменяются целиком |
 | `DELETE /api/characters/{id}` | `204` |
+| `PUT /api/characters/{id}/owner` `{ "playerId" }` | `200 Character`; `""` — вернуть персонажа мастеру; не участник кампании — `400` |
 | `POST /api/campaigns/{id}/actions` `ChatAction` | `201 ChatMessage` с `kind: "action"`; если игра кампании идёт — `chat.message` всем её участникам |
 | `GET /api/campaigns/{id}/chat?limit=` | `200 [ChatMessage]` — последние сообщения так, как их видит мастер, старые первыми; `limit` 1–100 |
 
-- `Character`: `{ id, campaignId, systemId, name, values, createdAt, updatedAt }`; ограничения — [data-model.md](data-model.md#character-m13). Нарушение — `400 bad_request`, нет кампании или персонажа — `404 not_found`.
+- `Character`: `{ id, campaignId, systemId, name, values, computed, ownerPlayerId, createdAt, updatedAt }`; `values` — редактируемые поля, `computed` — вычисляемые, как их последним посчитал клиент мастера; `ownerPlayerId` — `null` у персонажа мастера. Ограничения — [data-model.md](data-model.md#character-m13). Нарушение — `400 bad_request`, нет кампании или персонажа — `404 not_found`.
+- Создание, правка, удаление и смена владельца шлют событие `character.changed` / `character.removed` участникам идущей игры кампании (см. ниже).
 - `ChatAction`: `{ systemId, actionId, label, character, lines: [string], rolls: [{ expr, total, dice: [{ sides, value, kept }] }] }`; до 100 строк, 50 бросков, 100 костей в броске; кость — от 1 до `sides`. Видимость — всегда `public`.
-- Персонаж ещё не привязан к фишке и не виден игрокам; канал «хост правил» (действия игроков, исполняемые у мастера) — следующий шаг M13.
+- Персонаж ещё не привязан к фишке.
+
+### Персонажи игроков и хост правил (MVP, шаг 2)
+
+Скрипты системы есть только у мастера. Его клиент — «хост правил»: показывает игрокам лист системы, считает вычисляемые поля и исполняет действия игроков. Сервер хранит и пересылает. Игрок видит только своих персонажей, мастер — всех.
+
+| Команда (кто) | Данные | Ответ и события |
+|---|---|---|
+| `character.create` (участник) | `{ name, values }` | ack — `Character`; `character.changed` мастеру и владельцу. Система — система кампании; нет её — `conflict`. Владелец — автор; у мастера — `null` |
+| `character.update` (владелец, мастер) | `{ id, name, values }` | `character.changed`; чужой персонаж — `not_found` |
+| `character.delete` (владелец, мастер) | `{ id }` | `character.removed {id}` |
+| `character.action` (владелец, мастер) | `{ id, actionId }` | ack `{ requestId }`; мастеру — преходящее `rules.run`. Хост правил не поднят или мастер не в сети — `unavailable`. Ждущих действий у игрока — до 10, ответа ждём 30 с |
+| `rules.host` (мастер) | `{ systemId, sheet }` | `rules.sheet { systemId, sheet }` всем. `sheet` — манифест `system.toml` в JSON без скриптов, до 48 КиБ |
+| `character.computed` (мастер) | `{ id, updatedAt, computed }` | если `values` не менялись после `updatedAt` — сохраняется, `character.changed`; иначе ничего (придёт новый расчёт) |
+| `rules.result` (мастер) | `{ requestId, label, lines, rolls, values?, error? }`; `error: "no_system"` — у мастера нет системы персонажа, клиент игрока переводит сам | при `error` — игроку преходящее `rules.failed { requestId, message }`; иначе `values` (если есть — только изменённые действием поля) сливаются с текущими значениями, `character.changed`, итог — `chat.message` с `kind: "action"` от имени игрока. Повторный ответ на тот же `requestId` игнорируется |
+
+- `rules.run`: `{ requestId, playerId, actionId, character: Character }` — действие исполняется на значениях из сообщения.
+- В `sync.snapshot` у `game` — `characters` (как выше, никогда не `null`) и `sheet` (`rules.sheet` или `null`, пока клиент мастера не подключился). Лист держится в памяти сервера: после перезапуска его снова присылает клиент мастера.
+- Частота: `character.update` — 10/с, `character.action` — 5/с, `character.create`, `character.delete`, `rules.host` — 2/с.
 
 ## Каталог после M3 (черновик)
 

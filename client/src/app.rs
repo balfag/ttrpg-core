@@ -117,6 +117,8 @@ pub struct App {
     /// The GM's game open to players, and the GM's live view of it.
     host: HostView,
     gm_live: Option<LiveState>,
+    /// The game system the GM's client last offered players as the rules host.
+    rules_hosted: Option<String>,
     /// A game the user joined as a player.
     play: Option<LiveState>,
     play_view: GameView,
@@ -166,6 +168,7 @@ impl App {
             table,
             host,
             gm_live,
+            rules_hosted: None,
             play,
             play_view: GameView::default(),
             join: None,
@@ -231,12 +234,13 @@ impl App {
                 }
                 Update::CharacterSaved(c) => {
                     if let Some(t) = &mut self.table {
-                        t.saved(c);
+                        t.notice = None;
+                        t.roster.saved(c);
                     }
                 }
                 Update::CharacterDeleted(id) => {
                     if let Some(t) = &mut self.table {
-                        t.deleted(&id);
+                        t.roster.deleted(&id);
                     }
                 }
                 Update::ChatPosted(m) => {
@@ -524,6 +528,10 @@ impl App {
                     values,
                 },
                 TableAction::Delete(id) => Request::DeleteCharacter(id),
+                TableAction::SetOwner { id, player_id } => Request::SetOwner {
+                    id,
+                    player_id: player_id.unwrap_or_default(),
+                },
                 TableAction::Post(action) => Request::PostAction {
                     campaign_id,
                     action,
@@ -532,16 +540,22 @@ impl App {
             Source::Preview => match action {
                 TableAction::SetSystem(id) => table.system_id = Some(id),
                 TableAction::Create { name, values } => {
-                    let id = format!("preview-character-{}", table.characters.len());
+                    let id = format!("preview-character-{}", table.roster.characters.len());
                     let system_id = table.system_id.clone().unwrap_or_default();
-                    table.saved(Character {
+                    table.roster.saved(Character {
                         id,
                         system_id,
                         name,
                         values,
+                        ..Character::default()
                     });
                 }
-                TableAction::Delete(id) => table.deleted(&id),
+                TableAction::Delete(id) => table.roster.deleted(&id),
+                TableAction::SetOwner { id, player_id } => {
+                    if let Some(c) = table.roster.characters.iter_mut().find(|c| c.id == id) {
+                        c.owner_player_id = player_id;
+                    }
+                }
                 TableAction::Post(action) => {
                     let id = format!("preview-message-{}", table.chat.len());
                     table.posted(action_message(id, action));
@@ -553,7 +567,7 @@ impl App {
     /// Saves edited characters once their pause is over, or all of them now.
     fn flush_saves(&mut self, force: bool) {
         let Some(table) = &mut self.table else { return };
-        let saves = table.due_saves(force);
+        let saves = table.roster.due_saves(force);
         if let Source::Server { backend, .. } = &self.source {
             for c in saves {
                 backend.send(Request::SaveCharacter {
@@ -588,17 +602,47 @@ impl App {
 
     /// Live events of the GM's game and of a joined game.
     fn update_live(&mut self) {
+        let lang = self.lang();
         if let Some(live) = &mut self.gm_live {
             let hosted = self.host.hosting.as_ref().map(|h| h.campaign_id.clone());
-            for m in live.update() {
-                if let Some(t) = self
-                    .table
-                    .as_mut()
-                    .filter(|t| Some(&t.campaign_id) == hosted.as_ref())
-                {
+            let changes = live.update(lang);
+            let mut table = self
+                .table
+                .as_mut()
+                .filter(|t| Some(&t.campaign_id) == hosted.as_ref());
+            if let Some(t) = table.as_deref_mut() {
+                for m in changes.chat {
                     t.posted(m);
                 }
+                for c in &changes.characters {
+                    t.roster.merge(c.clone(), false);
+                }
+                for id in &changes.removed {
+                    t.roster.deleted(id);
+                }
             }
+            // The GM's client is the rules host: it shows players the sheet,
+            // computes their characters' fields and runs their actions.
+            if changes.snapshot {
+                self.rules_hosted = None;
+            }
+            let system = table.as_ref().and_then(|t| t.system_id.clone());
+            if live.link == play::Link::Online
+                && let Some(system) = system
+                && self.rules_hosted.as_deref() != Some(system.as_str())
+                && let Some(engine) = self.systems.engine(&system)
+            {
+                live.live.host_rules(&system, &engine.package().manifest);
+                self.rules_hosted = Some(system);
+            }
+            let systems = &self.systems;
+            play::serve_rules(
+                &mut live.live,
+                |id| systems.engine(id),
+                &changes.characters,
+                changes.runs,
+                &mut crate::system::dice::RandomDice,
+            );
             // A rejected line or roll shows where the GM is looking.
             if let Some(notice) = live.notice.take()
                 && let Some(t) = &mut self.table
@@ -607,7 +651,8 @@ impl App {
             }
         }
         if let Some(play) = &mut self.play {
-            play.update();
+            play.update(lang);
+            play.flush(false);
         }
     }
 
@@ -807,7 +852,37 @@ fn preview_live(gm: bool) -> LiveState {
         text("m2", "gm", "Начинаем через минуту."),
     ];
     if !gm {
+        use crate::system::package::{Manifest, Value};
         state.input = "/r 1d20+3".into();
+        state.me = Some("p1".into());
+        if let Ok(manifest) =
+            toml::from_str::<Manifest>(include_str!("../systems/example/system.toml"))
+        {
+            state.sheet = Some(crate::live::Sheet {
+                system_id: manifest.id.clone(),
+                manifest,
+            });
+        }
+        let num = |n: f64| Value::Number(n);
+        state.roster.loaded(vec![Character {
+            id: "c1".into(),
+            system_id: "example".into(),
+            name: "Арвен".into(),
+            values: [
+                ("name".to_owned(), Value::Text("Арвен".into())),
+                ("body".to_owned(), num(3.0)),
+                ("agility".to_owned(), num(4.0)),
+                ("hp".to_owned(), num(12.0)),
+            ]
+            .into(),
+            computed: [
+                ("hp_max".to_owned(), num(16.0)),
+                ("defense".to_owned(), num(14.0)),
+            ]
+            .into(),
+            owner_player_id: Some("p1".into()),
+            updated_at: 1,
+        }]);
     }
     state
 }
@@ -822,6 +897,7 @@ fn preview_table(campaign: &CampaignSummary) -> Table {
         return table;
     };
     let character = |id: &str, name: &str, values: &[(&str, Value)]| Character {
+        owner_player_id: (id == "preview-character-0").then(|| "p1".to_owned()),
         id: id.to_owned(),
         system_id: system_id.clone(),
         name: name.to_owned(),
@@ -829,6 +905,7 @@ fn preview_table(campaign: &CampaignSummary) -> Table {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), v.clone()))
             .collect(),
+        ..Character::default()
     };
     let die = |sides, value| Die {
         sides,

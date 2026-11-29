@@ -46,6 +46,23 @@ pub fn unpack(runtime: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Starts `cmd`. On Linux a fork in another thread can briefly hold the
+/// just-written binary open for writing, and exec then fails with "text file
+/// busy" (ETXTBSY); a few short retries get past it.
+fn spawn(cmd: &mut Command) -> io::Result<std::process::Child> {
+    const TEXT_FILE_BUSY: i32 = 26;
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(TEXT_FILE_BUSY) && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The JSON line a server started with `-host` prints once it serves.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,9 +139,7 @@ impl ServerProcess {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("start {}", exe.display()))?;
+        let mut child = spawn(&mut cmd).with_context(|| format!("start {}", exe.display()))?;
 
         let stdout = child.stdout.take().context("server stdout is piped")?;
         let (tx, rx) = mpsc::channel();

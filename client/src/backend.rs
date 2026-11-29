@@ -41,6 +41,11 @@ pub enum Request {
         values: Values,
     },
     DeleteCharacter(String),
+    /// Give a character to a participant; `""` gives it back to the GM.
+    SetOwner {
+        id: String,
+        player_id: String,
+    },
     PostAction {
         campaign_id: String,
         action: ChatAction,
@@ -262,6 +267,9 @@ fn run(
                 .map_or_else(table_failed, Update::CharacterSaved),
             Request::SaveCharacter { id, name, values } => api
                 .update_character(&id, &name, &values)
+                .map_or_else(table_failed, Update::CharacterSaved),
+            Request::SetOwner { id, player_id } => api
+                .set_character_owner(&id, &player_id)
                 .map_or_else(table_failed, Update::CharacterSaved),
             Request::DeleteCharacter(id) => match api.delete_character(&id) {
                 Ok(()) => Update::CharacterDeleted(id),
@@ -720,6 +728,140 @@ mod tests {
         wait_live(&me, "game over", |e| {
             matches!(e, LiveEvent::Ended(Ended::GameOver))
         });
+
+        drop(me);
+        drop(gm);
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Step 2 through the worker and real sockets: the GM's client hosts the
+    /// rules, a player makes a character, edits it, sees the fields the GM's
+    /// client computed, and an action of theirs runs at the GM's and lands in
+    /// the chat as the player's.
+    #[test]
+    fn player_character_through_gm_rules() {
+        use crate::live::{Live, Target};
+        use crate::system::dice::RandomDice;
+        use crate::system::engine::Engine;
+        use crate::system::package::{Package, Value};
+        use crate::ui::play::{self, LiveState};
+        use crate::ui::table;
+
+        let base = std::env::temp_dir().join(format!("ttrpg-core-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs = DataDirs::under(&base);
+        dirs.create_all().unwrap();
+        crate::system::template::install_example_if_empty(&dirs.systems).unwrap();
+        let engine = Engine::new(Package::load(&dirs.systems.join("example")).unwrap()).unwrap();
+        let ctx = egui::Context::default();
+        let backend = Backend::start(dirs, ctx.clone());
+        assert!(matches!(next(&backend), Update::Ready(_)));
+        backend.send(Request::CreateCampaign("Башня".into()));
+        let Update::CampaignCreated(campaign) = next(&backend) else {
+            panic!("campaign")
+        };
+        backend.send(Request::SetSystem {
+            campaign_id: campaign.id.clone(),
+            system_id: "example".into(),
+        });
+        assert!(matches!(next(&backend), Update::CampaignChanged(_)));
+        backend.send(Request::HostGame {
+            campaign_id: campaign.id.clone(),
+        });
+        let hosting = match next(&backend) {
+            Update::Hosting(h) => h,
+            Update::HostFailed { code } if code == "no_lan" => return,
+            other => panic!("host: {other:?}"),
+        };
+        let mut gm = LiveState::new(Live::connect(
+            Target::Local {
+                authority: hosting.local.authority.clone(),
+                cookie: hosting.local.cookie.clone(),
+            },
+            ctx.clone(),
+        ));
+        let invite = Invite::parse(&hosting.invite.to_text()).unwrap();
+        let identity = Identity {
+            id: "5f1c2b3a-0000-4000-8000-0000000000bb".into(),
+        };
+        let joined = remote::join(&identity, &invite, "Арвен").expect("join");
+        let mut me = LiveState::new(Live::connect(
+            Target::Remote(Box::new(joined.remote)),
+            ctx.clone(),
+        ));
+
+        // Runs both clients, the GM's as the rules host, until `done`.
+        let mut hosted = false;
+        let mut turn = |gm: &mut LiveState, me: &mut LiveState| {
+            let changes = gm.update(crate::i18n::Lang::Ru);
+            if changes.snapshot {
+                hosted = false;
+            }
+            if gm.link == play::Link::Online && !hosted {
+                gm.live.host_rules("example", &engine.package().manifest);
+                hosted = true;
+            }
+            play::serve_rules(
+                &mut gm.live,
+                |_| Some(&engine),
+                &changes.characters,
+                changes.runs,
+                &mut RandomDice,
+            );
+            me.update(crate::i18n::Lang::Ru);
+            me.flush(true);
+        };
+        let mut until = |what: &str,
+                         gm: &mut LiveState,
+                         me: &mut LiveState,
+                         done: &dyn Fn(&LiveState) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done(me) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no {what}: {:?}",
+                    me.notice
+                );
+                turn(gm, me);
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+
+        until("sheet", &mut gm, &mut me, &|me| me.sheet.is_some());
+        let manifest = me.sheet.as_ref().unwrap().manifest.clone();
+        me.live
+            .create_character("Ия", &table::new_values(Some(&manifest), "Ия"));
+        until("character", &mut gm, &mut me, &|me| {
+            me.roster.selected().is_some()
+        });
+        until("computed fields", &mut gm, &mut me, &|me| {
+            me.roster.characters[0].computed.get("hp_max") == Some(&Value::Number(14.0))
+        });
+
+        // The player raises Body; the GM's client works out the new maximum.
+        let c = me.roster.selected_mut().unwrap();
+        c.values.insert("body".into(), Value::Number(4.0));
+        me.roster.edited();
+        until("recomputed fields", &mut gm, &mut me, &|me| {
+            me.roster.characters[0].computed.get("hp_max") == Some(&Value::Number(18.0))
+        });
+
+        // An action runs at the GM's and reaches the chat as the player's.
+        let id = me.roster.characters[0].id.clone();
+        me.live.act(&id, "check_body");
+        let my_id = me.me.clone().unwrap();
+        until("action in the chat", &mut gm, &mut me, &|me| {
+            me.chat.iter().any(|m| {
+                m.action
+                    .as_ref()
+                    .is_some_and(|a| a.character == "Ия" && a.label == "Проверка Тела")
+                    && m.author_player_id.as_deref() == Some(my_id.as_str())
+            })
+        });
+        // An unknown action comes back as a failure.
+        me.live.act(&id, "nope");
+        until("failure", &mut gm, &mut me, &|me| me.notice.is_some());
 
         drop(me);
         drop(gm);

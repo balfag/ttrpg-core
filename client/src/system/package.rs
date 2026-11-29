@@ -151,6 +151,56 @@ fn one() -> u8 {
     1
 }
 
+impl Manifest {
+    pub fn field(&self, id: &str) -> Option<&Field> {
+        self.fields.iter().find(|f| f.id == id)
+    }
+
+    /// Sections to draw: the manifest's, or one with everything.
+    pub fn sheet_sections(&self) -> Vec<Section> {
+        if !self.sections.is_empty() {
+            return self.sections.clone();
+        }
+        vec![Section {
+            title: self.name.clone(),
+            columns: 2,
+            fields: self.fields.iter().map(|f| f.id.clone()).collect(),
+            actions: self.actions.iter().map(|a| a.id.clone()).collect(),
+        }]
+    }
+
+    /// The values a sheet shows without running any script: the editable
+    /// fields from `inputs` or their defaults, the computed ones from
+    /// `computed` as the GM's client last reported them.
+    pub fn shown_values(
+        &self,
+        inputs: &BTreeMap<String, Value>,
+        computed: &BTreeMap<String, Value>,
+    ) -> BTreeMap<String, Value> {
+        self.fields
+            .iter()
+            .map(|f| {
+                let source = if f.is_computed() { computed } else { inputs };
+                let value = source
+                    .get(&f.id)
+                    .filter(|v| v.kind() == f.kind)
+                    .cloned()
+                    .unwrap_or_else(|| f.default_value());
+                (f.id.clone(), value)
+            })
+            .collect()
+    }
+
+    /// The computed fields among `values`.
+    pub fn computed_of(&self, values: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+        self.fields
+            .iter()
+            .filter(|f| f.is_computed())
+            .filter_map(|f| values.get(&f.id).map(|v| (f.id.clone(), v.clone())))
+            .collect()
+    }
+}
+
 /// A loaded package.
 #[derive(Debug, Clone)]
 pub struct Package {
@@ -223,20 +273,7 @@ impl Package {
     }
 
     pub fn field(&self, id: &str) -> Option<&Field> {
-        self.manifest.fields.iter().find(|f| f.id == id)
-    }
-
-    /// Sections to draw: the manifest's, or one with everything.
-    pub fn sheet_sections(&self) -> Vec<Section> {
-        if !self.manifest.sections.is_empty() {
-            return self.manifest.sections.clone();
-        }
-        vec![Section {
-            title: self.manifest.name.clone(),
-            columns: 2,
-            fields: self.manifest.fields.iter().map(|f| f.id.clone()).collect(),
-            actions: self.manifest.actions.iter().map(|a| a.id.clone()).collect(),
-        }]
+        self.manifest.field(id)
     }
 
     /// Checks that need no scripts to run: names, references, defaults.

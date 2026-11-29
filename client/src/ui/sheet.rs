@@ -26,15 +26,27 @@ pub fn sections(
     inputs: &mut Values,
     salt: &str,
 ) -> SheetEvent {
-    let mut event = SheetEvent::default();
-    let values = match engine.evaluate(inputs) {
-        Ok(v) => v,
+    match engine.evaluate(inputs) {
+        Ok(values) => sections_of(ui, &engine.package().manifest, &values, inputs, salt),
         Err(p) => {
             problems(ui, lang, &p);
-            return event;
+            SheetEvent::default()
         }
-    };
-    let package = engine.package();
+    }
+}
+
+/// Draws a sheet from the manifest alone: `values` are all fields as they
+/// should show, edits go into `inputs`. A player's client has no scripts and
+/// shows computed fields as the GM's client reported them.
+pub fn sections_of(
+    ui: &mut Ui,
+    manifest: &package::Manifest,
+    values: &Values,
+    inputs: &mut Values,
+    salt: &str,
+) -> SheetEvent {
+    let mut event = SheetEvent::default();
+    let package = manifest;
     for section in package.sheet_sections() {
         card(ui, &section.title, |ui| {
             let columns = usize::from(section.columns.max(1));
@@ -47,7 +59,7 @@ pub fn sections(
                 .show(ui, |ui| {
                     for (i, id) in section.fields.iter().enumerate() {
                         if let Some(field) = package.field(id) {
-                            event.changed |= field_cell(ui, field, &values, inputs);
+                            event.changed |= field_cell(ui, field, values, inputs);
                         }
                         if (i + 1) % columns == 0 {
                             ui.end_row();
@@ -58,7 +70,7 @@ pub fn sections(
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     for id in &section.actions {
-                        let Some(a) = package.manifest.actions.iter().find(|a| &a.id == id) else {
+                        let Some(a) = package.actions.iter().find(|a| &a.id == id) else {
                             continue;
                         };
                         let mut button = ui.add(egui::Button::new(

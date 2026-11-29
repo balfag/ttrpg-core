@@ -40,14 +40,23 @@ pub struct Campaign {
     pub system_id: Option<String>,
 }
 
-/// A character of a campaign; `values` are field values by field id.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// A character of a campaign; `values` are the editable fields by field id.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Character {
     pub id: String,
     pub system_id: String,
     pub name: String,
     pub values: crate::system::engine::Values,
+    /// The computed fields as the GM's client last reported them.
+    #[serde(default)]
+    pub computed: crate::system::engine::Values,
+    /// The participant it belongs to; `None` for the GM's own.
+    #[serde(default)]
+    pub owner_player_id: Option<String>,
+    /// Unix ms of the last change of `values`.
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 /// The outcome of a sheet action for the campaign chat.
@@ -232,6 +241,12 @@ impl Api {
     ) -> Result<Character> {
         let body = serde_json::json!({ "name": name, "values": values });
         self.send("PUT", &format!("/api/characters/{id}"), Some(&body))
+    }
+
+    /// Gives a character to a participant; `""` gives it back to the GM.
+    pub fn set_character_owner(&self, id: &str, player_id: &str) -> Result<Character> {
+        let body = serde_json::json!({ "playerId": player_id });
+        self.send("PUT", &format!("/api/characters/{id}/owner"), Some(&body))
     }
 
     pub fn delete_character(&self, id: &str) -> Result<()> {

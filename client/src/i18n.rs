@@ -102,6 +102,17 @@ pub enum Key {
     LiveGameOver,
     LiveSignedOut,
     PlayLeave,
+    PlayCharacters,
+    PlayNoSheet,
+    PlayNoCharacters,
+    PlayOtherSystem,
+    PlayActing,
+    PlayRulesOffline,
+    PlayActionFailed,
+    PlayNoAnswer,
+    PlayNoSystem,
+    TableOwner,
+    TableOwnerNone,
 }
 
 /// Translated string for `key`.
@@ -249,6 +260,38 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
             "The sign-in is no longer valid. Join with the invite again.",
         ),
         Key::PlayLeave => ("Выйти из игры", "Leave game"),
+        Key::PlayCharacters => ("Мои персонажи", "My characters"),
+        Key::PlayNoSheet => (
+            "Мастер ещё не подключил систему правил. Лист появится, когда он откроет кампанию у себя.",
+            "The GM has not brought the game system up yet. The sheet shows up once they open the campaign.",
+        ),
+        Key::PlayNoCharacters => (
+            "Создайте персонажа: введите имя и нажмите «Создать».",
+            "Make a character: type a name and press Create.",
+        ),
+        Key::PlayOtherSystem => (
+            "Этот персонаж из другой системы правил.",
+            "This character is from another game system.",
+        ),
+        Key::PlayActing => (
+            "Мастер выполняет действие…",
+            "The GM is running the action…",
+        ),
+        Key::PlayRulesOffline => (
+            "Мастер сейчас не в сети: действия с листа недоступны.",
+            "The GM is offline: sheet actions are not available.",
+        ),
+        Key::PlayActionFailed => ("Действие не выполнено:", "The action did not run:"),
+        Key::PlayNoAnswer => (
+            "Мастер не ответил на действие. Проверьте, что игра у него открыта.",
+            "The GM did not answer the action. Check that their game is open.",
+        ),
+        Key::PlayNoSystem => (
+            "у мастера нет системы правил этого персонажа.",
+            "the GM does not have this character's game system.",
+        ),
+        Key::TableOwner => ("Игрок", "Player"),
+        Key::TableOwnerNone => ("мастер", "GM"),
         Key::TableChat => ("Чат", "Chat"),
         Key::TableChatEmpty => (
             "Результаты действий с листа появятся здесь.",

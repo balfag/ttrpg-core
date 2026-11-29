@@ -42,9 +42,9 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 `name` — от 1 до 200 символов. `system_id` (M13) — id пакета игровой системы (`^[a-z][a-z0-9_-]{0,63}$`); сам пакет лежит у мастера в `data/systems/`, сервер его не читает.
 
 ### Character (M13)
-`id, campaign_id, system_id, name, field_values JSON, created_at, updated_at`
+`id, campaign_id, system_id, name, field_values JSON, computed_values JSON, owner_player_id?, created_at, updated_at`
 
-Персонаж по пакету системы. `field_values` — объект «id поля → число, строка или bool», до 64 КиБ и 500 полей, текст до 4000 символов; смысл полей знает только пакет. `name` — 1–100 символов. До 500 персонажей на кампанию; `campaign_id` → `campaign(id)` `ON DELETE CASCADE`.
+Персонаж по пакету системы. `field_values` — объект «id поля → число, строка или bool», до 64 КиБ и 500 полей, текст до 4000 символов; смысл полей знает только пакет. `name` — 1–100 символов. До 500 персонажей на кампанию; `campaign_id` → `campaign(id)` `ON DELETE CASCADE`. `computed_values` — вычисляемые поля в том же виде, как их последним посчитал клиент мастера (игрок не исполняет формулы). `owner_player_id` → `player(id)` `ON DELETE SET NULL`; `NULL` — персонаж мастера.
 
 ### Аккаунты и игровые сессии
 

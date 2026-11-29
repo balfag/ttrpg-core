@@ -164,7 +164,9 @@
         ]
       },
       "chat": [],
-      "combat": null
+      "combat": null,
+      "characters": null,
+      "sheet": null
     }
   }
 }
