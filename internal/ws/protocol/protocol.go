@@ -34,6 +34,7 @@ const (
 	CodeForbidden   = "forbidden"
 	CodeNotFound    = "not_found"
 	CodeConflict    = "conflict"
+	CodeUnavailable = "unavailable" // the GM's client, which runs the rules, is not connected
 	CodeRateLimited = "rate_limited"
 	CodeInternal    = "internal"
 )
@@ -229,6 +230,8 @@ type SnapshotTable struct {
 	Scene         *SceneView      `json:"scene"`         // the active scene rendered for the viewer; null: none
 	Chat          []ChatMessage   `json:"chat"`          // last 50 visible to the viewer, ascending; never null
 	Combat        *Combat         `json:"combat"`        // the tracker of the active scene for the viewer; null: none
+	Characters    []Character     `json:"characters"`    // all for the GM, a player's own for a player; never null
+	Sheet         *RulesSheet     `json:"sheet"`         // the sheet of the GM's game system; null: the GM's rules are not up
 }
 
 // SceneCreate is the data of scene.create.
@@ -727,4 +730,108 @@ type CombatRollInitiative struct {
 type CombatSetHidden struct {
 	CombatantID string `json:"combatantId"`
 	Hidden      bool   `json:"hidden"`
+}
+
+// Characters of a game system and the GM's client as the rules host
+// (ADR-0016): scripts run only there, the server relays.
+const (
+	TypeCharacterCreate   = "character.create"
+	TypeCharacterUpdate   = "character.update"
+	TypeCharacterDelete   = "character.delete"
+	TypeCharacterAction   = "character.action"
+	TypeCharacterComputed = "character.computed"
+	TypeCharacterChanged  = "character.changed"
+	TypeCharacterRemoved  = "character.removed"
+	TypeRulesHost         = "rules.host"
+	TypeRulesSheet        = "rules.sheet"
+	TypeRulesRun          = "rules.run"
+	TypeRulesResult       = "rules.result"
+	TypeRulesFailed       = "rules.failed"
+)
+
+// Character is the data of character.changed and an item of the snapshot.
+type Character struct {
+	ID            string          `json:"id"`
+	CampaignID    string          `json:"campaignId"`
+	SystemID      string          `json:"systemId"`
+	Name          string          `json:"name"`
+	Values        json.RawMessage `json:"values"`        // the editable fields
+	Computed      json.RawMessage `json:"computed"`      // the computed fields as the GM's client last reported them
+	OwnerPlayerID *string         `json:"ownerPlayerId"` // null: the GM's character
+	CreatedAt     int64           `json:"createdAt"`
+	UpdatedAt     int64           `json:"updatedAt"`
+}
+
+// CharacterCreate is the data of character.create; the ack is the Character.
+type CharacterCreate struct {
+	Name   string          `json:"name"`
+	Values json.RawMessage `json:"values"`
+}
+
+// CharacterUpdate is the data of character.update.
+type CharacterUpdate struct {
+	ID     string          `json:"id"`
+	Name   string          `json:"name"`
+	Values json.RawMessage `json:"values"`
+}
+
+// CharacterRef is the data of character.delete and character.removed.
+type CharacterRef struct {
+	ID string `json:"id"`
+}
+
+// CharacterAction is the data of character.action: run an action of the sheet.
+type CharacterAction struct {
+	ID       string `json:"id"`
+	ActionID string `json:"actionId"`
+}
+
+// CharacterActionAck says the request went to the GM's client.
+type CharacterActionAck struct {
+	RequestID string `json:"requestId"`
+}
+
+// CharacterComputed is the data of character.computed (the GM's client only).
+type CharacterComputed struct {
+	ID        string          `json:"id"`
+	UpdatedAt int64           `json:"updatedAt"` // of the values the fields were computed from
+	Computed  json.RawMessage `json:"computed"`
+}
+
+// RulesHost is the data of rules.host: the GM's client runs the rules of
+// SystemID; Sheet is its manifest without the scripts, for drawing sheets.
+type RulesHost struct {
+	SystemID string          `json:"systemId"`
+	Sheet    json.RawMessage `json:"sheet"`
+}
+
+// RulesSheet is the data of rules.sheet and the sheet of the snapshot.
+type RulesSheet struct {
+	SystemID string          `json:"systemId"`
+	Sheet    json.RawMessage `json:"sheet"`
+}
+
+// RulesRun asks the GM's client to run an action for a player.
+type RulesRun struct {
+	RequestID string    `json:"requestId"`
+	PlayerID  string    `json:"playerId"`
+	ActionID  string    `json:"actionId"`
+	Character Character `json:"character"`
+}
+
+// RulesResult is the data of rules.result: the outcome of a RulesRun.
+// Values, when present, are the character's new editable fields.
+type RulesResult struct {
+	RequestID string           `json:"requestId"`
+	Label     string           `json:"label"`
+	Lines     []string         `json:"lines"`
+	Rolls     []ChatActionRoll `json:"rolls"`
+	Values    json.RawMessage  `json:"values,omitempty"`
+	Error     string           `json:"error,omitempty"`
+}
+
+// RulesFailed tells the player that their action did not run.
+type RulesFailed struct {
+	RequestID string `json:"requestId"`
+	Message   string `json:"message"`
 }

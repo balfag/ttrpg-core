@@ -2,20 +2,24 @@
 //! player's table, and the live state both of them share.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-use eframe::egui::{self, CornerRadius, Frame, Margin, Rect, RichText, Stroke, Ui};
+use eframe::egui::{self, CornerRadius, Frame, Margin, Rect, RichText, Stroke, Ui, vec2};
 
-use crate::api::ChatMessage;
+use crate::api::{Character, ChatMessage};
 use crate::backend::Hosting;
 use crate::i18n::{Key, Lang, tr};
 use crate::invite::Invite;
-use crate::live::{Ended, Live, LiveEvent, Player};
+use crate::live::{Ended, Live, LiveEvent, Player, RulesRun, Sheet};
 use crate::remote::{JoinError, MAX_DISPLAY_NAME};
 use crate::theme::{color, family, size};
-use crate::ui::sheet::caption;
+use crate::ui::sheet::{self, caption};
+use crate::ui::table::Roster;
 use crate::ui::{table, widgets};
 
 const MAX_CHAT: usize = 200;
+/// How long a player waits for the GM's client to run an action.
+const ACT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Connection state shown to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +30,8 @@ pub enum Link {
     Ended(Ended),
 }
 
-/// What a live connection knows: the players and the chat.
+/// What a live connection knows: the players, the chat and, for a player,
+/// their own characters and the sheet to draw them with.
 pub struct LiveState {
     pub live: Live,
     pub link: Link,
@@ -36,6 +41,27 @@ pub struct LiveState {
     pub input: String,
     /// The last rejected command, until the next message goes through.
     pub notice: Option<String>,
+    /// This participant, once the snapshot says.
+    pub me: Option<String>,
+    pub roster: Roster,
+    pub sheet: Option<Sheet>,
+    pub new_name: String,
+    confirm_delete: bool,
+    /// When the last action went to the GM's client, until its outcome.
+    acting: Option<Instant>,
+    /// A character this client asked for; it gets selected when it comes.
+    creating: bool,
+}
+
+/// What the events of a frame changed, for the GM's table.
+#[derive(Debug, Default)]
+pub struct LiveChanges {
+    pub chat: Vec<ChatMessage>,
+    /// A snapshot came: `characters` is the whole list.
+    pub snapshot: bool,
+    pub characters: Vec<Character>,
+    pub removed: Vec<String>,
+    pub runs: Vec<RulesRun>,
 }
 
 impl LiveState {
@@ -48,12 +74,22 @@ impl LiveState {
             chat: Vec::new(),
             input: String::new(),
             notice: None,
+            me: None,
+            roster: Roster::default(),
+            sheet: None,
+            new_name: String::new(),
+            confirm_delete: false,
+            acting: None,
+            creating: false,
         }
     }
 
-    /// Applies what arrived since the last frame; returns new chat messages.
-    pub fn update(&mut self) -> Vec<ChatMessage> {
-        let mut new = Vec::new();
+    /// Applies what arrived since the last frame.
+    pub fn update(&mut self, lang: Lang) -> LiveChanges {
+        let mut out = LiveChanges::default();
+        if self.acting.is_some_and(|t| t.elapsed() > ACT_TIMEOUT) {
+            self.acting = None;
+        }
         for event in self.live.poll() {
             match event {
                 LiveEvent::Snapshot(s) => {
@@ -61,11 +97,40 @@ impl LiveState {
                     self.campaign_name = s.campaign_name;
                     self.players = s.players;
                     self.chat = s.chat;
+                    self.me = s.player_id;
+                    self.sheet = s.sheet;
+                    self.roster.loaded(s.characters.clone());
+                    out.snapshot = true;
+                    out.characters = s.characters;
                 }
                 LiveEvent::Chat(m) => {
                     self.notice = None;
-                    new.push((*m).clone());
+                    if m.action.is_some()
+                        && m.author_player_id.is_some()
+                        && m.author_player_id == self.me
+                    {
+                        self.acting = None;
+                    }
+                    out.chat.push((*m).clone());
                     push_chat(&mut self.chat, *m);
+                }
+                LiveEvent::CharacterChanged(c) => {
+                    let known = self.roster.characters.iter().any(|x| x.id == c.id);
+                    self.roster.merge((*c).clone(), self.creating && !known);
+                    if !known {
+                        self.creating = false;
+                    }
+                    out.characters.push(*c);
+                }
+                LiveEvent::CharacterRemoved(id) => {
+                    self.roster.deleted(&id);
+                    out.removed.push(id);
+                }
+                LiveEvent::Sheet(s) => self.sheet = Some(*s),
+                LiveEvent::RulesRun(r) => out.runs.push(*r),
+                LiveEvent::RulesFailed(message) => {
+                    self.acting = None;
+                    self.notice = Some(format!("{} {message}", tr(lang, Key::PlayActionFailed)));
                 }
                 LiveEvent::Presence {
                     player_id,
@@ -81,13 +146,36 @@ impl LiveState {
                     }
                 },
                 LiveEvent::Error { code, message } => {
-                    self.notice = Some(if message.is_empty() { code } else { message });
+                    self.acting = None;
+                    self.creating = false;
+                    self.notice = Some(if code == "unavailable" {
+                        tr(lang, Key::PlayRulesOffline).to_owned()
+                    } else if message.is_empty() {
+                        code
+                    } else {
+                        message
+                    });
                 }
                 LiveEvent::Reconnecting => self.link = Link::Reconnecting,
                 LiveEvent::Ended(e) => self.link = Link::Ended(e),
             }
         }
-        new
+        out
+    }
+
+    /// Sends the player's edited characters once the pause is over, or now.
+    pub fn flush(&mut self, force: bool) {
+        for c in self.roster.due_saves(force) {
+            self.live.update_character(&c);
+        }
+    }
+
+    /// The display name of a participant.
+    pub fn name_of(&self, player_id: &str) -> Option<&str> {
+        self.players
+            .iter()
+            .find(|p| p.id == player_id)
+            .map(|p| p.display_name.as_str())
     }
 
     /// Display names by player id, for chat authors.
@@ -446,6 +534,12 @@ pub fn join_dialog(ctx: &egui::Context, lang: Lang, dialog: &mut JoinDialog) -> 
 
 /// The player's table: the canvas with a panel of players and the chat.
 pub fn player_panel(ui: &mut Ui, lang: Lang, state: &mut LiveState, area: Rect) {
+    if let Some(wait) = state.roster.save_wait() {
+        ui.ctx().request_repaint_after(wait);
+    }
+    if state.acting.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+    }
     let rect = Rect::from_min_max(
         egui::pos2(
             area.right() - size::GUTTER - table::PANEL_WIDTH,
@@ -461,36 +555,179 @@ pub fn player_panel(ui: &mut Ui, lang: Lang, state: &mut LiveState, area: Rect) 
         .inner_margin(Margin::same(12))
         .show(&mut panel, |ui| {
             ui.set_min_size(ui.available_size());
-            if let Some(name) = &state.campaign_name {
-                ui.label(
-                    RichText::new(name)
-                        .size(16.0)
-                        .color(color::TEXT)
-                        .family(egui::FontFamily::Name(family::MEDIUM.into())),
-                );
-            }
-            if let Some(n) = link_notice(lang, state.link) {
-                let c = if matches!(state.link, Link::Ended(_)) {
-                    color::DANGER
-                } else {
-                    color::TEXT_MUTED
-                };
-                ui.label(RichText::new(n).color(c));
-            }
-            ui.add_space(6.0);
-            ui.label(caption(tr(lang, Key::Players)));
-            players(ui, &state.players);
-            ui.add_space(10.0);
+            let inner = ui.max_rect();
+            let chat_rect = Rect::from_min_max(
+                egui::pos2(inner.left(), inner.bottom() - table::CHAT_HEIGHT),
+                inner.max,
+            );
+            let top_rect =
+                Rect::from_min_max(inner.min, egui::pos2(inner.right(), chat_rect.top() - 12.0));
+            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(top_rect));
+            top.set_clip_rect(top_rect.intersect(ui.clip_rect()));
+            header(&mut top, lang, state);
+            top.add_space(10.0);
+            my_characters(&mut top, lang, state);
+
+            let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
             let names = state.names();
             let online = state.link == Link::Online;
             let input = online.then_some(&mut state.input);
-            if table::chat(ui, lang, &state.chat, &names, input) {
+            if table::chat(&mut chat_ui, lang, &state.chat, &names, input) {
                 state.send_input();
             }
-            if let Some(n) = &state.notice {
-                ui.label(RichText::new(n).small().color(color::DANGER));
+        });
+}
+
+fn header(ui: &mut Ui, lang: Lang, state: &LiveState) {
+    if let Some(name) = &state.campaign_name {
+        ui.label(
+            RichText::new(name)
+                .size(16.0)
+                .color(color::TEXT)
+                .family(egui::FontFamily::Name(family::MEDIUM.into())),
+        );
+    }
+    if let Some(n) = link_notice(lang, state.link) {
+        let c = if matches!(state.link, Link::Ended(_)) {
+            color::DANGER
+        } else {
+            color::TEXT_MUTED
+        };
+        ui.label(RichText::new(n).color(c));
+    }
+    ui.add_space(6.0);
+    ui.label(caption(tr(lang, Key::Players)));
+    players(ui, &state.players);
+}
+
+/// The player's characters: chips, a field for a new one and the sheet of
+/// the selected one, drawn from the GM's manifest.
+fn my_characters(ui: &mut Ui, lang: Lang, state: &mut LiveState) {
+    let online = state.link == Link::Online;
+    ui.label(caption(tr(lang, Key::PlayCharacters)));
+    let mut select = None;
+    ui.horizontal_wrapped(|ui| {
+        for c in &state.roster.characters {
+            let active = state.roster.selected.as_deref() == Some(c.id.as_str());
+            if widgets::bar_toggle(ui, &c.name, active).clicked() {
+                select = Some(c.id.clone());
+            }
+        }
+    });
+    if let Some(id) = select {
+        state.roster.selected = Some(id);
+        state.confirm_delete = false;
+    }
+    let manifest = state.sheet.as_ref().map(|s| &s.manifest);
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 30.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let can = online && manifest.is_some() && !state.creating;
+            let name = table::valid_name(&state.new_name);
+            let button = ui.add_enabled(
+                can && name.is_some(),
+                egui::Button::new(tr(lang, Key::Create)),
+            );
+            let edit = egui::TextEdit::singleline(&mut state.new_name)
+                .hint_text(tr(lang, Key::TableCharacterName))
+                .desired_width(ui.available_width())
+                .margin(Margin::symmetric(8, 5));
+            let field = ui.add_enabled(can, edit);
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(name) = name
+                && can
+                && (button.clicked() || enter)
+            {
+                let values = table::new_values(manifest, &name);
+                state.live.create_character(&name, &values);
+                state.creating = true;
+                state.new_name.clear();
+            }
+        },
+    );
+    if let Some(n) = &state.notice {
+        ui.label(RichText::new(n).small().color(color::DANGER));
+    } else if state.acting.is_some() {
+        ui.label(
+            RichText::new(tr(lang, Key::PlayActing))
+                .small()
+                .color(color::TEXT_MUTED),
+        );
+    }
+    ui.add_space(8.0);
+
+    let Some(sheet_of) = state.sheet.clone() else {
+        hint(ui, tr(lang, Key::PlayNoSheet));
+        return;
+    };
+    let Some(character) = state.roster.selected() else {
+        hint(ui, tr(lang, Key::PlayNoCharacters));
+        return;
+    };
+    let id = character.id.clone();
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(&character.name)
+                .size(16.0)
+                .color(color::TEXT)
+                .family(egui::FontFamily::Name(family::MEDIUM.into())),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let key = if state.confirm_delete {
+                Key::TableDeleteConfirm
+            } else {
+                Key::TableDelete
+            };
+            let text = RichText::new(tr(lang, key))
+                .small()
+                .color(if state.confirm_delete {
+                    color::DANGER
+                } else {
+                    color::TEXT_MUTED
+                });
+            if ui
+                .add_enabled(online, egui::Button::new(text).frame(false))
+                .clicked()
+            {
+                if state.confirm_delete {
+                    state.live.delete_character(&id);
+                }
+                state.confirm_delete = !state.confirm_delete;
             }
         });
+    });
+    if character.system_id != sheet_of.system_id {
+        hint(ui, tr(lang, Key::PlayOtherSystem));
+        return;
+    }
+    ui.add_space(6.0);
+    let mut event = sheet::SheetEvent::default();
+    egui::ScrollArea::vertical()
+        .id_salt("play_sheet")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if let Some(c) = state.roster.selected_mut() {
+                let values = sheet_of.manifest.shown_values(&c.values, &c.computed);
+                event = sheet::sections_of(ui, &sheet_of.manifest, &values, &mut c.values, &id);
+            }
+        });
+    if event.changed {
+        state.roster.edited();
+    }
+    if let Some((action_id, _)) = event.action
+        && online
+    {
+        // The GM's client runs the action on the stored values: save first.
+        state.flush(true);
+        state.notice = None;
+        state.acting = Some(Instant::now());
+        state.live.act(&id, &action_id);
+    }
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).color(color::TEXT_MUTED)).wrap());
 }
 
 #[cfg(test)]

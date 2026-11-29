@@ -90,6 +90,7 @@ func New(cfg config.Config, logger *slog.Logger, version string, db *sql.DB) (*A
 	charSvc := character.NewService(db, character.Options{})
 	chat.Register(hub, chatSvc, dice.CryptoRoller())
 	hub.AddSnapshotSource(chatSvc)
+	character.Register(hub, charSvc, chatSvc)
 	return &App{
 		cfg:         cfg,
 		logger:      logger,

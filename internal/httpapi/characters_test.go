@@ -65,6 +65,18 @@ func TestCharactersAndActions(t *testing.T) {
 	if len(list) != 1 || string(list[0].Values) != `{"body":5}` {
 		t.Fatalf("list = %s", rec.Body)
 	}
+	if list[0].OwnerPlayerID != nil || string(list[0].Computed) != `{}` {
+		t.Errorf("a GM's character = %s", rec.Body)
+	}
+	if rec := f.do(http.MethodPut, "/api/characters/"+ch.ID+"/owner", `{"playerId":"nobody"}`, gm); rec.Code != http.StatusBadRequest {
+		t.Errorf("owner not in the campaign: %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPut, "/api/characters/"+ch.ID+"/owner", `{"playerId":""}`, gm); rec.Code != http.StatusOK {
+		t.Errorf("owner back to the GM: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do(http.MethodPut, "/api/characters/missing/owner", `{"playerId":""}`, gm); rec.Code != http.StatusNotFound {
+		t.Errorf("owner of a missing character: %d", rec.Code)
+	}
 
 	action := protocol.ChatAction{
 		SystemID: "example", ActionID: "attack", Label: "Удар", Character: "Ия",

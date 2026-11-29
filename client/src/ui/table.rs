@@ -12,7 +12,7 @@ use crate::api::{Character, ChatAction, ChatMessage};
 use crate::i18n::{Key, Lang, tr};
 use crate::system::dice::DiceSource;
 use crate::system::engine::{Engine, Values};
-use crate::system::package::{FieldType, Value};
+use crate::system::package::{FieldType, Manifest, Value};
 use crate::theme::{color, family, size};
 use crate::ui::play::{self, HostAction, HostView, Link, LiveState};
 use crate::ui::sheet::{self, caption};
@@ -22,7 +22,7 @@ use crate::ui::widgets;
 /// Pause after the last edit before a character is saved.
 const SAVE_DELAY: Duration = Duration::from_millis(700);
 pub const PANEL_WIDTH: f32 = 420.0;
-const CHAT_HEIGHT: f32 = 260.0;
+pub const CHAT_HEIGHT: f32 = 260.0;
 /// The field that names a character, if a package has it.
 const NAME_FIELD: &str = "name";
 const MAX_NAME: usize = 100;
@@ -36,56 +36,53 @@ pub enum TableAction {
     Post(ChatAction),
 }
 
-/// State of the table of one campaign.
-pub struct Table {
-    pub campaign_id: String,
-    pub system_id: Option<String>,
+/// Characters being edited, saved after a short pause. The GM's table and a
+/// player's panel both keep one.
+#[derive(Debug, Default)]
+pub struct Roster {
     pub characters: Vec<Character>,
     pub selected: Option<String>,
-    pub chat: Vec<ChatMessage>,
-    pub loading: bool,
-    /// The last error, shown until the next one or a success.
-    pub notice: Option<String>,
-    new_name: String,
-    confirm_delete: bool,
     dirty: BTreeSet<String>,
     edited_at: Option<Instant>,
 }
 
-impl Table {
-    pub fn new(campaign_id: String, system_id: Option<String>) -> Self {
-        Self {
-            campaign_id,
-            system_id,
-            characters: Vec::new(),
-            selected: None,
-            chat: Vec::new(),
-            loading: true,
-            notice: None,
-            new_name: String::new(),
-            confirm_delete: false,
-            dirty: BTreeSet::new(),
-            edited_at: None,
+impl Roster {
+    pub fn loaded(&mut self, characters: Vec<Character>) {
+        self.characters = characters;
+        self.dirty.clear();
+        self.edited_at = None;
+        if !self
+            .selected
+            .as_ref()
+            .is_some_and(|id| self.characters.iter().any(|c| &c.id == id))
+        {
+            self.selected = self.characters.first().map(|c| c.id.clone());
         }
     }
 
-    pub fn loaded(&mut self, characters: Vec<Character>, chat: Vec<ChatMessage>) {
-        self.characters = characters;
-        self.chat = chat;
-        self.loading = false;
-        self.selected = self.characters.first().map(|c| c.id.clone());
+    /// A character the server stored; a new one becomes selected.
+    pub fn saved(&mut self, character: Character) {
+        self.merge(character, true);
     }
 
-    /// A character the server stored. Local edits made since win.
-    pub fn saved(&mut self, character: Character) {
+    /// A character the server stored. Local edits made since win, but what
+    /// only the server knows is taken. A new character is selected when
+    /// `select_new` or when nothing is.
+    pub fn merge(&mut self, character: Character, select_new: bool) {
         if self.dirty.contains(&character.id) {
+            if let Some(c) = self.characters.iter_mut().find(|c| c.id == character.id) {
+                c.computed = character.computed;
+                c.owner_player_id = character.owner_player_id;
+                c.updated_at = character.updated_at;
+            }
             return;
         }
-        self.notice = None;
         match self.characters.iter_mut().find(|c| c.id == character.id) {
             Some(c) => *c = character,
             None => {
-                self.selected = Some(character.id.clone());
+                if select_new || self.selected.is_none() {
+                    self.selected = Some(character.id.clone());
+                }
                 self.characters.push(character);
             }
         }
@@ -99,19 +96,19 @@ impl Table {
         }
     }
 
-    pub fn posted(&mut self, message: ChatMessage) {
-        self.notice = None;
-        play::push_chat(&mut self.chat, message);
+    pub fn selected(&self) -> Option<&Character> {
+        let id = self.selected.as_deref()?;
+        self.characters.iter().find(|c| c.id == id)
     }
 
-    fn selected_mut(&mut self) -> Option<&mut Character> {
+    pub fn selected_mut(&mut self) -> Option<&mut Character> {
         let id = self.selected.as_deref()?;
         self.characters.iter_mut().find(|c| c.id == id)
     }
 
     /// Marks the selected character as edited and keeps its name in step
     /// with the `name` field of the sheet.
-    fn edited(&mut self) {
+    pub fn edited(&mut self) {
         let Some(c) = self.selected_mut() else { return };
         if let Some(Value::Text(name)) = c.values.get(NAME_FIELD)
             && let Some(name) = valid_name(name)
@@ -146,6 +143,45 @@ impl Table {
         self.edited_at
             .map(|t| SAVE_DELAY.saturating_sub(t.elapsed()))
     }
+}
+
+/// State of the table of one campaign.
+pub struct Table {
+    pub campaign_id: String,
+    pub system_id: Option<String>,
+    pub roster: Roster,
+    pub chat: Vec<ChatMessage>,
+    pub loading: bool,
+    /// The last error, shown until the next one or a success.
+    pub notice: Option<String>,
+    new_name: String,
+    confirm_delete: bool,
+}
+
+impl Table {
+    pub fn new(campaign_id: String, system_id: Option<String>) -> Self {
+        Self {
+            campaign_id,
+            system_id,
+            roster: Roster::default(),
+            chat: Vec::new(),
+            loading: true,
+            notice: None,
+            new_name: String::new(),
+            confirm_delete: false,
+        }
+    }
+
+    pub fn loaded(&mut self, characters: Vec<Character>, chat: Vec<ChatMessage>) {
+        self.roster.loaded(characters);
+        self.chat = chat;
+        self.loading = false;
+    }
+
+    pub fn posted(&mut self, message: ChatMessage) {
+        self.notice = None;
+        play::push_chat(&mut self.chat, message);
+    }
 
     /// Runs an action of the selected character. Changed fields are applied
     /// and saved; the outcome is returned for the chat.
@@ -156,7 +192,7 @@ impl Table {
         label: &str,
         dice: &mut dyn DiceSource,
     ) -> Result<ChatAction, String> {
-        let Some(c) = self.selected_mut() else {
+        let Some(c) = self.roster.selected_mut() else {
             return Err("no character".to_owned());
         };
         let outcome = engine.run(action_id, &c.values, dice)?;
@@ -171,7 +207,7 @@ impl Table {
             rolls: outcome.rolls,
         };
         if changed {
-            self.edited();
+            self.roster.edited();
         }
         Ok(action)
     }
@@ -179,10 +215,10 @@ impl Table {
 
 /// Starting values of a new character: its name goes into the `name` field
 /// when the package has a text field with that id.
-pub fn new_values(engine: Option<&Engine>, name: &str) -> Values {
+pub fn new_values(manifest: Option<&Manifest>, name: &str) -> Values {
     let mut values = Values::new();
-    let has_name = engine
-        .and_then(|e| e.package().field(NAME_FIELD))
+    let has_name = manifest
+        .and_then(|m| m.field(NAME_FIELD))
         .is_some_and(|f| f.kind == FieldType::Text && !f.is_computed());
     if has_name {
         values.insert(NAME_FIELD.to_owned(), Value::Text(name.to_owned()));
@@ -190,7 +226,7 @@ pub fn new_values(engine: Option<&Engine>, name: &str) -> Values {
     values
 }
 
-fn valid_name(name: &str) -> Option<String> {
+pub fn valid_name(name: &str) -> Option<String> {
     let name = name.trim();
     (!name.is_empty() && name.chars().count() <= MAX_NAME).then(|| name.to_owned())
 }
@@ -252,7 +288,7 @@ pub fn show(
                 l.send_input();
             }
         });
-    if let Some(wait) = table.save_wait() {
+    if let Some(wait) = table.roster.save_wait() {
         ui.ctx().request_repaint_after(wait);
     }
     out
@@ -301,15 +337,15 @@ fn characters(
     ui.label(caption(tr(lang, Key::TableCharacters)));
     let mut select = None;
     ui.horizontal_wrapped(|ui| {
-        for c in &table.characters {
-            let active = table.selected.as_deref() == Some(c.id.as_str());
+        for c in &table.roster.characters {
+            let active = table.roster.selected.as_deref() == Some(c.id.as_str());
             if widgets::bar_toggle(ui, &c.name, active).clicked() {
                 select = Some(c.id.clone());
             }
         }
     });
     if let Some(id) = select {
-        table.selected = Some(id);
+        table.roster.selected = Some(id);
         table.confirm_delete = false;
     }
     let engine = table.system_id.as_deref().and_then(|id| systems.engine(id));
@@ -334,7 +370,7 @@ fn characters(
                 && (button.clicked() || enter)
             {
                 out = Some(TableAction::Create {
-                    values: new_values(engine, &name),
+                    values: new_values(engine.map(|e| &e.package().manifest), &name),
                     name,
                 });
                 table.new_name.clear();
@@ -346,15 +382,11 @@ fn characters(
     if table.loading {
         return out;
     }
-    if table.system_id.is_none() && table.characters.is_empty() {
+    if table.system_id.is_none() && table.roster.characters.is_empty() {
         hint(ui, tr(lang, Key::TablePickSystem));
         return out;
     }
-    let Some(character) = table
-        .selected
-        .as_deref()
-        .and_then(|id| table.characters.iter().find(|c| c.id == id))
-    else {
+    let Some(character) = table.roster.selected() else {
         hint(ui, tr(lang, Key::TableNoCharacters));
         return out;
     };
@@ -406,12 +438,12 @@ fn characters(
         .id_salt("table_sheet")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if let Some(c) = table.selected_mut() {
+            if let Some(c) = table.roster.selected_mut() {
                 event = sheet::sections(ui, lang, engine, &mut c.values, &id);
             }
         });
     if event.changed {
-        table.edited();
+        table.roster.edited();
     }
     if let Some((action_id, label)) = event.action {
         match table.run(
@@ -589,6 +621,7 @@ mod tests {
                 system_id: "example".into(),
                 name: "Ия".into(),
                 values,
+                ..Character::default()
             }],
             Vec::new(),
         );
@@ -598,7 +631,7 @@ mod tests {
     #[test]
     fn new_characters_get_their_name_field() {
         let engine = example();
-        let values = new_values(Some(&engine), "Ия");
+        let values = new_values(Some(&engine.package().manifest), "Ия");
         assert_eq!(values["name"], Value::Text("Ия".into()));
         assert!(new_values(None, "Ия").is_empty());
     }
@@ -606,37 +639,40 @@ mod tests {
     #[test]
     fn edits_rename_and_save_after_a_pause() {
         let mut t = table_with(Values::new());
-        t.selected_mut()
+        t.roster
+            .selected_mut()
             .unwrap()
             .values
             .insert("name".into(), Value::Text("  Арн ".into()));
-        t.edited();
-        assert_eq!(t.characters[0].name, "Арн");
-        assert!(t.due_saves(false).is_empty());
-        let saved = t.due_saves(true);
+        t.roster.edited();
+        assert_eq!(t.roster.characters[0].name, "Арн");
+        assert!(t.roster.due_saves(false).is_empty());
+        let saved = t.roster.due_saves(true);
         assert_eq!(saved.len(), 1);
-        assert!(t.due_saves(true).is_empty());
+        assert!(t.roster.due_saves(true).is_empty());
 
         // An empty name field keeps the old name.
-        t.selected_mut()
+        t.roster
+            .selected_mut()
             .unwrap()
             .values
             .insert("name".into(), Value::Text(" ".into()));
-        t.edited();
-        assert_eq!(t.characters[0].name, "Арн");
+        t.roster.edited();
+        assert_eq!(t.roster.characters[0].name, "Арн");
     }
 
     #[test]
     fn server_echo_does_not_undo_newer_edits() {
         let mut t = table_with(Values::new());
-        let stale = t.characters[0].clone();
-        t.selected_mut()
+        let stale = t.roster.characters[0].clone();
+        t.roster
+            .selected_mut()
             .unwrap()
             .values
             .insert("body".into(), Value::Number(4.0));
-        t.edited();
-        t.saved(stale);
-        assert_eq!(t.characters[0].values["body"], Value::Number(4.0));
+        t.roster.edited();
+        t.roster.saved(stale);
+        assert_eq!(t.roster.characters[0].values["body"], Value::Number(4.0));
     }
 
     #[test]
@@ -646,10 +682,10 @@ mod tests {
         let action = t
             .run(&engine, "rest", "Отдых", &mut ScriptedDice::new(vec![]))
             .unwrap();
-        assert_eq!(t.characters[0].values["hp"], Value::Number(14.0));
+        assert_eq!(t.roster.characters[0].values["hp"], Value::Number(14.0));
         assert_eq!(action.character, "Ия");
         assert_eq!(action.system_id, "example");
-        assert_eq!(t.due_saves(true).len(), 1);
+        assert_eq!(t.roster.due_saves(true).len(), 1);
 
         let action = t
             .run(
@@ -660,7 +696,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(action.rolls.len(), 2);
-        assert!(t.due_saves(true).is_empty());
+        assert!(t.roster.due_saves(true).is_empty());
         assert!(
             t.run(&engine, "nope", "?", &mut ScriptedDice::new(vec![]))
                 .is_err()

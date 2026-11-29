@@ -18,8 +18,11 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::{Message, WebSocket};
 
-use crate::api::ChatMessage;
+use crate::api::{Character, ChatMessage};
 use crate::remote::Remote;
+use crate::system::dice::Roll;
+use crate::system::engine::Values;
+use crate::system::package::Manifest;
 
 /// How often the thread looks at outgoing commands while waiting for data.
 const POLL: Duration = Duration::from_millis(100);
@@ -60,6 +63,41 @@ pub struct Snapshot {
     pub campaign_name: Option<String>,
     pub players: Vec<Player>,
     pub chat: Vec<ChatMessage>,
+    /// All characters for the GM, a player's own for a player.
+    pub characters: Vec<Character>,
+    /// The sheet of the GM's game system, once the GM's client is up.
+    pub sheet: Option<Sheet>,
+}
+
+/// The sheet of the game system the GM's client runs: its manifest without
+/// the scripts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sheet {
+    pub system_id: String,
+    pub manifest: Manifest,
+}
+
+/// A player's action for the GM's client to run.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RulesRun {
+    pub request_id: String,
+    pub player_id: String,
+    pub action_id: String,
+    pub character: Character,
+}
+
+/// What the GM's client answers to a [`RulesRun`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum RulesOutcome {
+    Done {
+        label: String,
+        lines: Vec<String>,
+        rolls: Vec<Roll>,
+        /// The character's new editable fields, when the action changed them.
+        values: Option<Values>,
+    },
+    Failed(String),
 }
 
 /// Why the server ended the connection for good.
@@ -83,6 +121,13 @@ pub enum LiveEvent {
         online: bool,
         player: Option<Player>,
     },
+    CharacterChanged(Box<Character>),
+    CharacterRemoved(String),
+    Sheet(Box<Sheet>),
+    /// For the GM's client: run a player's action.
+    RulesRun(Box<RulesRun>),
+    /// A player's action did not run.
+    RulesFailed(String),
     /// A command was rejected.
     Error {
         code: String,
@@ -168,6 +213,73 @@ impl Live {
             ),
             None => self.command("chat.send", json!({ "text": line })),
         }
+    }
+
+    pub fn create_character(&mut self, name: &str, values: &Values) {
+        self.command(
+            "character.create",
+            json!({ "name": name, "values": values }),
+        );
+    }
+
+    pub fn update_character(&mut self, c: &Character) {
+        self.command(
+            "character.update",
+            json!({ "id": c.id, "name": c.name, "values": c.values }),
+        );
+    }
+
+    pub fn delete_character(&mut self, id: &str) {
+        self.command("character.delete", json!({ "id": id }));
+    }
+
+    /// Asks the GM's client to run an action of a character.
+    pub fn act(&mut self, character_id: &str, action_id: &str) {
+        self.command(
+            "character.action",
+            json!({ "id": character_id, "actionId": action_id }),
+        );
+    }
+
+    /// The GM's client: runs the rules of `system_id` from now on.
+    pub fn host_rules(&mut self, system_id: &str, manifest: &Manifest) {
+        self.command(
+            "rules.host",
+            json!({ "systemId": system_id, "sheet": manifest }),
+        );
+    }
+
+    /// The GM's client: the computed fields of a character's values as of
+    /// `updated_at`.
+    pub fn computed(&mut self, c: &Character, computed: &Values) {
+        self.command(
+            "character.computed",
+            json!({ "id": c.id, "updatedAt": c.updated_at, "computed": computed }),
+        );
+    }
+
+    /// The GM's client: the outcome of a player's action.
+    pub fn rules_result(&mut self, request_id: &str, outcome: &RulesOutcome) {
+        let d = match outcome {
+            RulesOutcome::Done {
+                label,
+                lines,
+                rolls,
+                values,
+            } => {
+                let mut d = json!({
+                    "requestId": request_id, "label": label, "lines": lines, "rolls": rolls,
+                });
+                if let Some(v) = values {
+                    d["values"] = json!(v);
+                }
+                d
+            }
+            RulesOutcome::Failed(message) => json!({
+                "requestId": request_id, "label": "", "lines": [], "rolls": [], "error": message,
+            }),
+        };
+        self.command("rules.result", d);
     }
 }
 
@@ -416,6 +528,10 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 players: Vec<Player>,
                 #[serde(default)]
                 chat: Vec<ChatMessage>,
+                #[serde(default)]
+                characters: Vec<Character>,
+                #[serde(default)]
+                sheet: Option<Value>,
             }
             #[derive(Deserialize)]
             struct Snap {
@@ -423,17 +539,38 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 game: Option<Game>,
             }
             let s: Snap = serde_json::from_value(env.d).ok()?;
-            let (campaign_name, players, chat) = match s.game {
-                Some(g) => (Some(g.campaign.name), g.players, g.chat),
-                None => (None, Vec::new(), Vec::new()),
-            };
-            Some(LiveEvent::Snapshot(Box::new(Snapshot {
+            let mut snap = Snapshot {
                 is_gm: s.me.is_gm,
                 player_id: s.me.player_id,
-                campaign_name,
-                players,
-                chat,
-            })))
+                campaign_name: None,
+                players: Vec::new(),
+                chat: Vec::new(),
+                characters: Vec::new(),
+                sheet: None,
+            };
+            if let Some(g) = s.game {
+                snap.campaign_name = Some(g.campaign.name);
+                snap.players = g.players;
+                snap.chat = g.chat;
+                snap.characters = g.characters;
+                snap.sheet = g.sheet.and_then(sheet);
+            }
+            Some(LiveEvent::Snapshot(Box::new(snap)))
+        }
+        "character.changed" => serde_json::from_value(env.d)
+            .ok()
+            .map(|c| LiveEvent::CharacterChanged(Box::new(c))),
+        "character.removed" => {
+            let id = env.d.get("id")?.as_str()?.to_owned();
+            Some(LiveEvent::CharacterRemoved(id))
+        }
+        "rules.sheet" => sheet(env.d).map(|s| LiveEvent::Sheet(Box::new(s))),
+        "rules.run" => serde_json::from_value(env.d)
+            .ok()
+            .map(|r| LiveEvent::RulesRun(Box::new(r))),
+        "rules.failed" => {
+            let message = env.d.get("message")?.as_str()?.to_owned();
+            Some(LiveEvent::RulesFailed(message))
         }
         "chat.message" => serde_json::from_value(env.d)
             .ok()
@@ -469,6 +606,21 @@ fn parse(text: &str) -> Option<LiveEvent> {
         }
         _ => None,
     }
+}
+
+/// The sheet of rules.sheet; a manifest this client cannot read is none.
+fn sheet(d: Value) -> Option<Sheet> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw {
+        system_id: String,
+        sheet: Manifest,
+    }
+    let raw: Raw = serde_json::from_value(d).ok()?;
+    Some(Sheet {
+        system_id: raw.system_id,
+        manifest: raw.sheet,
+    })
 }
 
 #[cfg(test)]
@@ -517,6 +669,26 @@ mod tests {
         assert!(matches!(
             parse(r#"{"t":"error","re":"c-1","d":{"code":"bad_request","message":"x"}}"#),
             Some(LiveEvent::Error { .. })
+        ));
+        let changed = r#"{"t":"character.changed","seq":6,"d":{"id":"ch","campaignId":"c","systemId":"example",
+            "name":"Ия","values":{"body":3},"computed":{"hp":10},"ownerPlayerId":"p1","createdAt":1,"updatedAt":7}}"#;
+        let Some(LiveEvent::CharacterChanged(c)) = parse(changed) else {
+            panic!("character")
+        };
+        assert_eq!(c.owner_player_id.as_deref(), Some("p1"));
+        assert_eq!(c.updated_at, 7);
+        let sheet = r#"{"t":"rules.sheet","seq":7,"d":{"systemId":"example","sheet":{"id":"example","name":"Пример","version":"1",
+            "field":[{"id":"body","label":"Тело","type":"number"}]}}}"#;
+        let Some(LiveEvent::Sheet(s)) = parse(sheet) else {
+            panic!("sheet")
+        };
+        assert_eq!(s.manifest.fields[0].id, "body");
+        let run = r#"{"t":"rules.run","d":{"requestId":"r1","playerId":"p1","actionId":"attack",
+            "character":{"id":"ch","systemId":"example","name":"Ия","values":{}}}}"#;
+        assert!(matches!(parse(run), Some(LiveEvent::RulesRun(r)) if r.action_id == "attack"));
+        assert!(matches!(
+            parse(r#"{"t":"rules.failed","d":{"requestId":"r1","message":"нет"}}"#),
+            Some(LiveEvent::RulesFailed(m)) if m == "нет"
         ));
         assert_eq!(parse(r#"{"t":"pong","re":"p-1"}"#), None);
         assert_eq!(parse("nonsense"), None);

@@ -42,8 +42,13 @@ type Character struct {
 	SystemID   string
 	Name       string
 	Values     json.RawMessage // a JSON object of numbers, strings and booleans
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// Computed holds the computed fields the GM's client last reported for
+	// Values; a player's client cannot run the formulas itself.
+	Computed json.RawMessage
+	// OwnerPlayerID is the participant the character belongs to, "" for the GM's.
+	OwnerPlayerID string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 type Options struct{ Now func() time.Time }
@@ -110,11 +115,22 @@ func normalizeValues(raw json.RawMessage) (json.RawMessage, error) {
 	return out, nil
 }
 
+const columns = `id, campaign_id, system_id, name, field_values, computed_values,
+	COALESCE(owner_player_id, ''), created_at, updated_at`
+
 // List returns the campaign's characters, oldest first, never nil.
 func (s *Service) List(ctx context.Context, campaignID string) ([]Character, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, campaign_id, system_id, name, field_values, created_at, updated_at
-		 FROM character WHERE campaign_id = ? ORDER BY created_at, id`, campaignID)
+	return s.list(ctx, `SELECT `+columns+` FROM character WHERE campaign_id = ? ORDER BY created_at, id`, campaignID)
+}
+
+// ListOwned returns the characters of one participant, oldest first, never nil.
+func (s *Service) ListOwned(ctx context.Context, campaignID, playerID string) ([]Character, error) {
+	return s.list(ctx, `SELECT `+columns+` FROM character WHERE campaign_id = ? AND owner_player_id = ?
+		ORDER BY created_at, id`, campaignID, playerID)
+}
+
+func (s *Service) list(ctx context.Context, query string, args ...any) ([]Character, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list characters: %w", err)
 	}
@@ -134,9 +150,7 @@ func (s *Service) List(ctx context.Context, campaignID string) ([]Character, err
 }
 
 func (s *Service) Get(ctx context.Context, characterID string) (Character, error) {
-	c, err := scan(s.db.QueryRowContext(ctx,
-		`SELECT id, campaign_id, system_id, name, field_values, created_at, updated_at
-		 FROM character WHERE id = ?`, characterID))
+	c, err := scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM character WHERE id = ?`, characterID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Character{}, ErrNotFound
 	}
@@ -148,24 +162,26 @@ type scanner interface{ Scan(dest ...any) error }
 func scan(r scanner) (Character, error) {
 	var (
 		c                  Character
-		values             string
+		values, computed   string
 		created, updatedMs int64
 	)
-	if err := r.Scan(&c.ID, &c.CampaignID, &c.SystemID, &c.Name, &values, &created, &updatedMs); err != nil {
+	if err := r.Scan(&c.ID, &c.CampaignID, &c.SystemID, &c.Name, &values, &computed, &c.OwnerPlayerID, &created, &updatedMs); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Character{}, err
 		}
 		return Character{}, fmt.Errorf("scan character: %w", err)
 	}
 	c.Values = json.RawMessage(values)
+	c.Computed = json.RawMessage(computed)
 	c.CreatedAt = time.UnixMilli(created)
 	c.UpdatedAt = time.UnixMilli(updatedMs)
 	return c, nil
 }
 
-// Create adds a character of systemID to the campaign.
+// Create adds a character of systemID to the campaign; ownerPlayerID is the
+// participant it belongs to, "" for the GM.
 // Errors: ErrNotFound for a missing campaign, ErrInvalid.
-func (s *Service) Create(ctx context.Context, campaignID, systemID, name string, values json.RawMessage) (Character, error) {
+func (s *Service) Create(ctx context.Context, campaignID, systemID, ownerPlayerID, name string, values json.RawMessage) (Character, error) {
 	if !SystemIDPattern.MatchString(systemID) {
 		return Character{}, invalid("systemId is not a package id")
 	}
@@ -191,10 +207,14 @@ func (s *Service) Create(ctx context.Context, campaignID, systemID, name string,
 		return Character{}, invalid("a campaign has at most %d characters", maxPerCamp)
 	}
 	now := s.now()
-	c := Character{ID: id.New(), CampaignID: campaignID, SystemID: systemID, Name: name, Values: values, CreatedAt: now, UpdatedAt: now}
+	c := Character{
+		ID: id.New(), CampaignID: campaignID, SystemID: systemID, Name: name, Values: values,
+		Computed: json.RawMessage(`{}`), OwnerPlayerID: ownerPlayerID, CreatedAt: now, UpdatedAt: now,
+	}
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO character (id, campaign_id, system_id, name, field_values, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.CampaignID, c.SystemID, c.Name, string(c.Values), now.UnixMilli(), now.UnixMilli()); err != nil {
+		`INSERT INTO character (id, campaign_id, system_id, name, field_values, owner_player_id, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.CampaignID, c.SystemID, c.Name, string(c.Values), nullable(ownerPlayerID), now.UnixMilli(), now.UnixMilli()); err != nil {
 		return Character{}, fmt.Errorf("create character: %w", err)
 	}
 	return c, nil
@@ -256,4 +276,73 @@ func (s *Service) SetCampaignSystem(ctx context.Context, campaignID, systemID st
 		return ErrNotFound
 	}
 	return nil
+}
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// SetOwner gives the character to a participant of its campaign; "" gives it
+// back to the GM. Errors: ErrNotFound, ErrInvalid for a player who is not an
+// active participant of the campaign.
+func (s *Service) SetOwner(ctx context.Context, characterID, playerID string) (Character, error) {
+	c, err := s.Get(ctx, characterID)
+	if err != nil {
+		return Character{}, err
+	}
+	if playerID != "" {
+		var n int
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM player WHERE id = ? AND campaign_id = ? AND removed = 0`,
+			playerID, c.CampaignID).Scan(&n); err != nil {
+			return Character{}, fmt.Errorf("set owner: %w", err)
+		}
+		if n == 0 {
+			return Character{}, invalid("the player is not in the campaign")
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE character SET owner_player_id = ? WHERE id = ?`,
+		nullable(playerID), characterID); err != nil {
+		return Character{}, fmt.Errorf("set owner: %w", err)
+	}
+	c.OwnerPlayerID = playerID
+	return c, nil
+}
+
+// SetComputed stores the computed fields of the character's values as they
+// were at updatedAt (Unix ms). It reports false, and stores nothing, when the
+// values have changed since: a newer report is on its way.
+func (s *Service) SetComputed(ctx context.Context, characterID string, updatedAt int64, computed json.RawMessage) (Character, bool, error) {
+	computed, err := normalizeValues(computed)
+	if err != nil {
+		return Character{}, false, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE character SET computed_values = ? WHERE id = ? AND updated_at = ?`,
+		string(computed), characterID, updatedAt)
+	if err != nil {
+		return Character{}, false, fmt.Errorf("set computed: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Character{}, false, fmt.Errorf("set computed: %w", err)
+	}
+	c, err := s.Get(ctx, characterID)
+	return c, n > 0, err
+}
+
+// CampaignSystem returns the game system of the campaign, "" when none is chosen.
+func (s *Service) CampaignSystem(ctx context.Context, campaignID string) (string, error) {
+	var system sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT system_id FROM campaign WHERE id = ?`, campaignID).Scan(&system)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("campaign system: %w", err)
+	}
+	return system.String, nil
 }
