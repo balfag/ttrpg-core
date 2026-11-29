@@ -16,7 +16,8 @@ use crate::ui::screens::{
     self, CampaignSummary, CampaignsAction, CampaignsState, DialogAction, GameView,
     NewCampaignDialog,
 };
-use crate::ui::{chrome, widgets};
+use crate::ui::systems::SystemsView;
+use crate::ui::{chrome, systems, widgets};
 
 /// Screen shown in the main panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +104,7 @@ pub struct App {
     open_campaign: Option<CampaignSummary>,
     game: GameView,
     dialog: Option<NewCampaignDialog>,
+    systems: SystemsView,
     screenshot: Option<PathBuf>,
     frames: u32,
 }
@@ -131,7 +133,6 @@ impl App {
             _ => None,
         };
         Self {
-            dirs,
             settings,
             screen: opts.screen.unwrap_or(Screen::Campaigns),
             source,
@@ -139,8 +140,10 @@ impl App {
             open_campaign,
             game: GameView::default(),
             dialog: opts.new_campaign.then(NewCampaignDialog::default),
+            systems: SystemsView::new(dirs.systems.clone()),
             screenshot: opts.screenshot,
             frames: 0,
+            dirs,
         }
     }
 
@@ -273,7 +276,7 @@ impl App {
                 let rect = ui.max_rect();
                 match self.screen {
                     Screen::Campaigns => self.campaigns_screen(ui, lang),
-                    Screen::Systems => screens::systems(ui, lang),
+                    Screen::Systems => systems::show(ui, lang, &mut self.systems),
                     Screen::Settings => {
                         if let Some(language) = screens::settings(ui, lang, &self.dirs.root) {
                             self.settings.language = language;

@@ -171,10 +171,6 @@ pub fn new_campaign_dialog(
     action
 }
 
-pub fn systems(ui: &mut Ui, lang: Lang) {
-    widgets::empty_state(ui, ui.max_rect(), tr(lang, Key::SystemsEmpty));
-}
-
 /// Settings form; returns the newly chosen language, if any.
 pub fn settings(ui: &mut Ui, lang: Lang, data_dir: &std::path::Path) -> Option<Lang> {
     let mut chosen = None;
