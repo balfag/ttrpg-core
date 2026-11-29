@@ -266,7 +266,17 @@ impl App {
                         authority: hosting.local.authority.clone(),
                         cookie: hosting.local.cookie.clone(),
                     };
-                    self.gm_live = Some(LiveState::new(Live::connect(target, self.ctx.clone())));
+                    let mut state = LiveState::new(Live::connect(target, self.ctx.clone()));
+                    state.images =
+                        crate::images::Images::with_source(crate::images::Source::Local {
+                            api: crate::api::Api::with_session(
+                                &format!("http://{}", hosting.local.authority),
+                                &hosting.local.cookie,
+                            ),
+                            campaign_id: hosting.campaign_id.clone(),
+                        });
+                    self.gm_live = Some(state);
+                    self.game.map = Default::default();
                     self.host.hosting = Some(*hosting);
                 }
                 Update::HostFailed { code } => {
@@ -418,7 +428,10 @@ impl App {
                                 rect.bottom(),
                             ),
                         );
-                        screens::game(ui, lang, &mut self.game, rect, free);
+                        let hosted = self.host.hosting.as_ref().map(|h| &h.campaign_id)
+                            == self.table.as_ref().map(|t| &t.campaign_id);
+                        let live = self.gm_live.as_mut().filter(|_| hosted);
+                        screens::game(ui, lang, &mut self.game, rect, free, live, true);
                         let out = self.table.as_mut().map(|t| {
                             table::show(
                                 ui,
@@ -447,7 +460,15 @@ impl App {
                                 rect.bottom(),
                             ),
                         );
-                        screens::game(ui, lang, &mut self.play_view, rect, free);
+                        screens::game(
+                            ui,
+                            lang,
+                            &mut self.play_view,
+                            rect,
+                            free,
+                            self.play.as_mut(),
+                            false,
+                        );
                         if let Some(state) = &mut self.play {
                             play::player_panel(ui, lang, state, rect);
                         }
@@ -513,6 +534,21 @@ impl App {
 
     /// Sends what the table panel asked for; the preview applies it at once.
     fn table_action(&mut self, action: TableAction) {
+        if let TableAction::PlaceToken { name, owner } = action {
+            if let Some(live) = &mut self.gm_live
+                && let Some(scene) = &live.map.scene
+            {
+                let fields = crate::ui::map::character_token(
+                    scene,
+                    self.game.map.centre,
+                    &name,
+                    owner.as_deref(),
+                );
+                let scene_id = scene.id.clone();
+                live.live.create_token(&scene_id, fields);
+            }
+            return;
+        }
         let Some(table) = &mut self.table else { return };
         let campaign_id = table.campaign_id.clone();
         match &self.source {
@@ -536,6 +572,7 @@ impl App {
                     campaign_id,
                     action,
                 },
+                TableAction::PlaceToken { .. } => return,
             }),
             Source::Preview => match action {
                 TableAction::SetSystem(id) => table.system_id = Some(id),
@@ -560,6 +597,7 @@ impl App {
                     let id = format!("preview-message-{}", table.chat.len());
                     table.posted(action_message(id, action));
                 }
+                TableAction::PlaceToken { .. } => {}
             },
         }
     }
@@ -664,10 +702,12 @@ impl App {
             self.joining = None;
             match result {
                 Ok(joined) => {
+                    let pictures = crate::images::Source::Remote(joined.remote.clone());
                     let mut state = LiveState::new(Live::connect(
                         Target::Remote(Box::new(joined.remote)),
                         ctx.clone(),
                     ));
+                    state.images = crate::images::Images::with_source(pictures);
                     state.campaign_name = Some(joined.campaign_name);
                     self.play = Some(state);
                     self.play_view = GameView::default();
@@ -884,6 +924,45 @@ fn preview_live(gm: bool) -> LiveState {
             updated_at: 1,
         }]);
     }
+    for (p, c) in state
+        .players
+        .iter_mut()
+        .zip(["#a1a1a1", "#3b82f6", "#f59e0b"])
+    {
+        p.color = c.to_owned();
+    }
+    let scene = serde_json::json!({
+        "id": "s1", "name": "Таверна «Рыжий пёс»", "width": 1260, "height": 840,
+        "grid": { "type": "square", "sizePx": 70, "unitFt": 5, "offsetX": 0, "offsetY": 0,
+                  "color": "#9aa8b3", "visible": true },
+        "background": null,
+        "tokens": [
+            { "id": "t1", "sceneId": "s1", "x": 385, "y": 315, "w": 1, "h": 1, "z": 1,
+              "name": "Арвен", "owners": ["p1"] },
+            { "id": "t2", "sceneId": "s1", "x": 525, "y": 385, "w": 1, "h": 1, "z": 2,
+              "name": "Борин", "owners": ["p2"] },
+            { "id": "t3", "sceneId": "s1", "x": 840, "y": 280, "w": 2, "h": 2, "z": 3,
+              "name": "Огр", "owners": [], "hidden": gm },
+        ],
+    });
+    let scene = crate::map::parse_view(serde_json::json!({ "scene": scene }));
+    let scenes = if gm {
+        vec![
+            crate::map::SceneItem {
+                id: "s1".into(),
+                name: "Таверна «Рыжий пёс»".into(),
+                sort: 0,
+            },
+            crate::map::SceneItem {
+                id: "s2".into(),
+                name: "Подвал".into(),
+                sort: 1,
+            },
+        ]
+    } else {
+        Vec::new()
+    };
+    state.map.loaded(Some("s1".into()), scenes, scene);
     state
 }
 

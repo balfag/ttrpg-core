@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
 const SESSION_COOKIE: &str = "ttrpg_core_session";
+/// The largest picture the client downloads; the server takes up to 50 MB.
+const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 
 /// Login of the GM account the client creates on the first run. The GM
 /// never types it: on this computer the client signs in with the one-time
@@ -114,6 +116,18 @@ pub struct GameSession {
     pub link: String,
 }
 
+/// An uploaded picture.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Asset {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+#[derive(Clone)]
 pub struct Api {
     agent: Agent,
     base: String,
@@ -133,6 +147,13 @@ impl Api {
             base: base_url.trim_end_matches('/').to_owned(),
             cookie: None,
         }
+    }
+
+    /// A client for a server this client already signed in to.
+    pub fn with_session(base_url: &str, cookie: &str) -> Self {
+        let mut api = Self::new(base_url);
+        api.cookie = Some(cookie.to_owned());
+        api
     }
 
     /// `host:port` of the server, without the scheme.
@@ -275,6 +296,53 @@ impl Api {
             &format!("/api/campaigns/{campaign_id}/chat?limit=100"),
             None,
         )
+    }
+
+    /// The body of a GET, such as an asset's picture.
+    pub fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let resp = self
+            .with_cookie(self.agent.get(format!("{}{path}", self.base)))
+            .call()
+            .with_context(|| format!("GET {path}"))?;
+        let mut resp = check_status(resp)?;
+        resp.body_mut()
+            .with_config()
+            .limit(MAX_DOWNLOAD)
+            .read_to_vec()
+            .with_context(|| format!("read {path}"))
+    }
+
+    /// Uploads a picture of the campaign (`kind`: map, token, ...).
+    pub fn upload_asset(
+        &self,
+        campaign_id: &str,
+        kind: &str,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<Asset> {
+        let boundary = format!("ttrpg-core-{}", random_password()?);
+        let name: String = file_name
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n'))
+            .collect();
+        let head = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\n{kind}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        );
+        let mut body = head.into_bytes();
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let path = format!("/api/campaigns/{campaign_id}/assets");
+        let resp = self
+            .with_cookie(self.agent.post(format!("{}{path}", self.base)))
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .send(&body[..])
+            .with_context(|| format!("POST {path}"))?;
+        read_json(resp)
     }
 
     fn send<T: DeserializeOwned>(

@@ -249,13 +249,32 @@ impl Tool {
 #[derive(Debug, Default)]
 pub struct GameView {
     pub canvas: Canvas,
+    pub map: crate::ui::map::MapView,
     pub tool: Tool,
 }
 
 /// Canvas filling the main panel with the tool bar floating at the bottom of
 /// `free`, the part of the panel no side panel covers.
-pub fn game(ui: &mut Ui, lang: Lang, view: &mut GameView, panel: Rect, free: Rect) {
-    view.canvas.show(ui, panel);
+/// `live` is the game's live state, `gm` whether this client runs it;
+/// without a live game the canvas is empty.
+pub fn game(
+    ui: &mut Ui,
+    lang: Lang,
+    view: &mut GameView,
+    panel: Rect,
+    free: Rect,
+    live: Option<&mut crate::ui::play::LiveState>,
+    gm: bool,
+) {
+    match live {
+        Some(state) => crate::ui::map::show(ui, lang, &mut view.map, state, panel, free, gm),
+        None => {
+            view.canvas.show(ui, panel);
+            if gm {
+                widgets::empty_state(ui, free, tr(lang, Key::MapNeedsGame));
+            }
+        }
+    }
 
     // Lay the tools out once off-screen to learn their width, then centre the bar.
     let font = egui::TextStyle::Body.resolve(ui.style());

@@ -98,6 +98,7 @@ pub fn join(identity: &Identity, invite: &Invite, display_name: &str) -> Result<
 }
 
 /// HTTP client for one GM server.
+#[derive(Clone)]
 pub struct Remote {
     authority: String,
     server_name: Result<ServerName<'static>, String>,
@@ -146,6 +147,16 @@ impl Remote {
             });
         }
         Ok(resp)
+    }
+
+    /// The body of a GET with the session, such as an asset's picture.
+    pub fn get_bytes(&self, path: &str) -> Result<Vec<u8>, JoinError> {
+        let raw = self.exchange("GET", path, None).map_err(classify)?;
+        let resp = Response::parse(&raw).ok_or(JoinError::Other("bad response".into()))?;
+        if resp.status >= 400 {
+            return Err(JoinError::Other(resp.error_code()));
+        }
+        Ok(resp.body)
     }
 
     /// `host:port` of the GM's server.

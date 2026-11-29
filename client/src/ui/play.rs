@@ -11,6 +11,7 @@ use crate::backend::Hosting;
 use crate::i18n::{Key, Lang, tr};
 use crate::invite::Invite;
 use crate::live::{Ended, Live, LiveEvent, Player, RulesOutcome, RulesRun, Sheet};
+use crate::map::{Map, MapEvent};
 use crate::remote::{JoinError, MAX_DISPLAY_NAME};
 use crate::system::dice::DiceSource;
 use crate::system::engine::Engine;
@@ -56,6 +57,13 @@ pub struct LiveState {
     acting: Option<Instant>,
     /// A character this client asked for; it gets selected when it comes.
     creating: bool,
+    pub map: Map,
+    /// Pictures of the map.
+    pub images: crate::images::Images,
+    /// The scene the GM chose to look at, if not the active one.
+    pub viewing: Option<String>,
+    /// The `scene.view` waiting for its ack.
+    view_request: Option<String>,
 }
 
 /// What the events of a frame changed, for the GM's table.
@@ -86,6 +94,10 @@ impl LiveState {
             confirm_delete: false,
             acting: None,
             creating: false,
+            map: Map::default(),
+            images: crate::images::Images::default(),
+            viewing: None,
+            view_request: None,
         }
     }
 
@@ -106,6 +118,14 @@ impl LiveState {
                     self.me = s.player_id;
                     self.sheet = s.sheet;
                     self.roster.loaded(s.characters.clone());
+                    self.map.loaded(s.active_scene_id, s.scenes, s.scene);
+                    // A GM looking at another scene asks for it again.
+                    if let Some(id) = self.viewing.clone()
+                        && self.map.active_id.as_ref() != Some(&id)
+                        && self.map.scenes.iter().any(|s| s.id == id)
+                    {
+                        self.view_request = Some(self.live.view_scene(&id));
+                    }
                     out.snapshot = true;
                     out.characters = s.characters;
                 }
@@ -133,6 +153,21 @@ impl LiveState {
                     out.removed.push(id);
                 }
                 LiveEvent::Sheet(s) => self.sheet = Some(*s),
+                LiveEvent::Map(e) => {
+                    if matches!(e, MapEvent::SceneActivated(_)) {
+                        self.viewing = None;
+                        self.view_request = None;
+                    }
+                    self.map.apply(e);
+                }
+                LiveEvent::Ack { re, d } => {
+                    if self.view_request.as_ref() == Some(&re) {
+                        self.view_request = None;
+                        if let Some(scene) = crate::map::parse_view(d) {
+                            self.map.show(scene);
+                        }
+                    }
+                }
                 LiveEvent::RulesRun(r) => out.runs.push(*r),
                 LiveEvent::RulesFailed(message) => {
                     self.acting = None;
@@ -172,6 +207,17 @@ impl LiveState {
             }
         }
         out
+    }
+
+    /// The GM: look at a scene; the active one is already here.
+    pub fn view(&mut self, scene_id: &str) {
+        if self.map.active_id.as_deref() == Some(scene_id) {
+            self.viewing = None;
+            self.view_request = Some(self.live.view_scene(scene_id));
+        } else {
+            self.viewing = Some(scene_id.to_owned());
+            self.view_request = Some(self.live.view_scene(scene_id));
+        }
     }
 
     /// Sends the player's edited characters once the pause is over, or now.

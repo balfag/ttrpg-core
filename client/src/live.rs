@@ -19,6 +19,7 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::{Message, WebSocket};
 
 use crate::api::{Character, ChatMessage};
+use crate::map::{MapEvent, Scene, SceneItem};
 use crate::remote::Remote;
 use crate::system::dice::Roll;
 use crate::system::engine::Values;
@@ -67,6 +68,12 @@ pub struct Snapshot {
     pub characters: Vec<Character>,
     /// The sheet of the GM's game system, once the GM's client is up.
     pub sheet: Option<Sheet>,
+    /// The scene players see.
+    pub active_scene_id: Option<String>,
+    /// The GM's scenes; empty for a player.
+    pub scenes: Vec<SceneItem>,
+    /// The active scene as this client may see it.
+    pub scene: Option<Scene>,
 }
 
 /// The sheet of the game system the GM's client runs: its manifest without
@@ -128,6 +135,12 @@ pub enum LiveEvent {
     RulesRun(Box<RulesRun>),
     /// A player's action did not run.
     RulesFailed(String),
+    Map(MapEvent),
+    /// The reply to a command of this client.
+    Ack {
+        re: String,
+        d: Value,
+    },
     /// A command was rejected.
     Error {
         code: String,
@@ -193,11 +206,65 @@ impl Live {
         out
     }
 
-    fn command(&mut self, t: &str, d: Value) {
+    /// Sends a command and returns its id, which its ack or error names.
+    fn command(&mut self, t: &str, d: Value) -> String {
         self.next_id += 1;
-        let _ = self
-            .commands
-            .send(json!({ "t": t, "id": format!("c-{}", self.next_id), "d": d }));
+        let id = format!("c-{}", self.next_id);
+        let _ = self.commands.send(json!({ "t": t, "id": id, "d": d }));
+        id
+    }
+
+    /// Sends a message that gets no reply.
+    fn notify(&self, t: &str, d: Value) {
+        let _ = self.commands.send(json!({ "t": t, "d": d }));
+    }
+
+    /// The GM: a new scene; the first one becomes active.
+    pub fn create_scene(&mut self, name: &str) {
+        self.command("scene.create", json!({ "name": name }));
+    }
+
+    /// The GM: changes fields of a scene (`name`, `width`, `height`,
+    /// `grid`, `backgroundAssetId`).
+    pub fn update_scene(&mut self, scene_id: &str, mut fields: Value) {
+        fields["sceneId"] = json!(scene_id);
+        self.command("scene.update", fields);
+    }
+
+    /// The GM: shows a scene to the players.
+    pub fn activate_scene(&mut self, scene_id: &str) {
+        self.command("scene.activate", json!({ "sceneId": scene_id }));
+    }
+
+    /// The GM: asks for a whole scene to look at; the ack carries it.
+    pub fn view_scene(&mut self, scene_id: &str) -> String {
+        self.command("scene.view", json!({ "sceneId": scene_id }))
+    }
+
+    /// The GM: a token on a scene with the given fields.
+    pub fn create_token(&mut self, scene_id: &str, mut fields: Value) {
+        fields["sceneId"] = json!(scene_id);
+        self.command("token.create", fields);
+    }
+
+    /// The GM: changes fields of a token.
+    pub fn update_token(&mut self, token_id: &str, mut fields: Value) {
+        fields["tokenId"] = json!(token_id);
+        self.command("token.update", fields);
+    }
+
+    pub fn delete_token(&mut self, token_id: &str) {
+        self.command("token.delete", json!({ "tokenId": token_id }));
+    }
+
+    /// Puts a token where it was dropped.
+    pub fn move_token(&mut self, token_id: &str, x: f32, y: f32) {
+        self.command("token.move", json!({ "tokenId": token_id, "x": x, "y": y }));
+    }
+
+    /// Shows a drag in progress to the others; nothing is stored.
+    pub fn drag_token(&self, token_id: &str, x: f32, y: f32) {
+        self.notify("token.drag", json!({ "tokenId": token_id, "x": x, "y": y }));
     }
 
     /// Sends a chat line; `/r <formula>` rolls dice for everyone instead.
@@ -206,13 +273,13 @@ impl Live {
         if line.is_empty() {
             return;
         }
-        match roll_formula(line) {
+        let _ = match roll_formula(line) {
             Some(formula) => self.command(
                 "roll.request",
                 json!({ "formula": formula, "visibility": "public" }),
             ),
             None => self.command("chat.send", json!({ "text": line })),
-        }
+        };
     }
 
     pub fn create_character(&mut self, name: &str, values: &Values) {
@@ -505,6 +572,8 @@ fn parse(text: &str) -> Option<LiveEvent> {
     struct Envelope {
         t: String,
         #[serde(default)]
+        re: Option<String>,
+        #[serde(default)]
         d: Value,
     }
     let env: Envelope = serde_json::from_str(text).ok()?;
@@ -522,6 +591,7 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 name: String,
             }
             #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
             struct Game {
                 campaign: Campaign,
                 #[serde(default)]
@@ -532,6 +602,12 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 characters: Vec<Character>,
                 #[serde(default)]
                 sheet: Option<Value>,
+                #[serde(default)]
+                active_scene_id: Option<String>,
+                #[serde(default)]
+                scenes: Vec<SceneItem>,
+                #[serde(default)]
+                scene: Option<Value>,
             }
             #[derive(Deserialize)]
             struct Snap {
@@ -547,6 +623,9 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 chat: Vec::new(),
                 characters: Vec::new(),
                 sheet: None,
+                active_scene_id: None,
+                scenes: Vec::new(),
+                scene: None,
             };
             if let Some(g) = s.game {
                 snap.campaign_name = Some(g.campaign.name);
@@ -554,6 +633,9 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 snap.chat = g.chat;
                 snap.characters = g.characters;
                 snap.sheet = g.sheet.and_then(sheet);
+                snap.active_scene_id = g.active_scene_id;
+                snap.scenes = g.scenes;
+                snap.scene = g.scene.and_then(|s| serde_json::from_value(s).ok());
             }
             Some(LiveEvent::Snapshot(Box::new(snap)))
         }
@@ -572,6 +654,10 @@ fn parse(text: &str) -> Option<LiveEvent> {
             let message = env.d.get("message")?.as_str()?.to_owned();
             Some(LiveEvent::RulesFailed(message))
         }
+        "ack" => Some(LiveEvent::Ack {
+            re: env.re?,
+            d: env.d,
+        }),
         "chat.message" => serde_json::from_value(env.d)
             .ok()
             .map(|m| LiveEvent::Chat(Box::new(m))),
@@ -604,7 +690,7 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 message: e.message,
             })
         }
-        _ => None,
+        t => crate::map::parse(t, env.d).map(LiveEvent::Map),
     }
 }
 

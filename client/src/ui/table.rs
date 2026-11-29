@@ -43,6 +43,11 @@ pub enum TableAction {
         player_id: Option<String>,
     },
     Post(ChatAction),
+    /// Put a token of the character on the scene the GM looks at.
+    PlaceToken {
+        name: String,
+        owner: Option<String>,
+    },
 }
 
 /// Characters being edited, saved after a short pause. The GM's table and a
@@ -309,7 +314,10 @@ pub fn show(
                         .collect()
                 })
                 .unwrap_or_default();
-            out.table = characters(&mut top, lang, table, systems, &players);
+            let can_place = live
+                .as_deref()
+                .is_some_and(|l| l.link == Link::Online && l.map.scene.is_some());
+            out.table = characters(&mut top, lang, table, systems, &players, can_place);
             let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
             let names = live.as_ref().map(|l| l.names()).unwrap_or_default();
             let input = live
@@ -334,6 +342,7 @@ fn characters(
     table: &mut Table,
     systems: &SystemsView,
     players: &[Player],
+    can_place: bool,
 ) -> Option<TableAction> {
     let mut out = None;
 
@@ -464,6 +473,12 @@ fn characters(
                     out = Some(TableAction::Delete(id.clone()));
                 }
                 table.confirm_delete = !table.confirm_delete;
+            }
+            if can_place && ui.button(tr(lang, Key::TablePlaceToken)).clicked() {
+                out = Some(TableAction::PlaceToken {
+                    name: character.name.clone(),
+                    owner: character.owner_player_id.clone(),
+                });
             }
         });
     });

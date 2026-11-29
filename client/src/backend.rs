@@ -868,4 +868,213 @@ mod tests {
         drop(backend);
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn map_through_the_server() {
+        use crate::api::Api;
+        use crate::images::{Images, Purpose, Source};
+        use crate::live::{Live, Target};
+        use crate::ui::play::{self, LiveState};
+
+        let base = std::env::temp_dir().join(format!("ttrpg-core-map-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs = DataDirs::under(&base);
+        dirs.create_all().unwrap();
+        let ctx = egui::Context::default();
+        let backend = Backend::start(dirs, ctx.clone());
+        assert!(matches!(next(&backend), Update::Ready(_)));
+        backend.send(Request::CreateCampaign("Башня".into()));
+        let Update::CampaignCreated(campaign) = next(&backend) else {
+            panic!("campaign")
+        };
+        backend.send(Request::HostGame {
+            campaign_id: campaign.id.clone(),
+        });
+        let hosting = match next(&backend) {
+            Update::Hosting(h) => h,
+            Update::HostFailed { code } if code == "no_lan" => return,
+            other => panic!("host: {other:?}"),
+        };
+        let mut gm = LiveState::new(Live::connect(
+            Target::Local {
+                authority: hosting.local.authority.clone(),
+                cookie: hosting.local.cookie.clone(),
+            },
+            ctx.clone(),
+        ));
+        gm.images = Images::with_source(Source::Local {
+            api: Api::with_session(
+                &format!("http://{}", hosting.local.authority),
+                &hosting.local.cookie,
+            ),
+            campaign_id: campaign.id.clone(),
+        });
+        let invite = Invite::parse(&hosting.invite.to_text()).unwrap();
+        let identity = Identity {
+            id: "5f1c2b3a-0000-4000-8000-0000000000cc".into(),
+        };
+        let joined = remote::join(&identity, &invite, "Арвен").expect("join");
+        let pictures = joined.remote.clone();
+        let mut me = LiveState::new(Live::connect(
+            Target::Remote(Box::new(joined.remote)),
+            ctx.clone(),
+        ));
+
+        let until = |what: &str,
+                     gm: &mut LiveState,
+                     me: &mut LiveState,
+                     done: &dyn Fn(&LiveState, &LiveState) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done(gm, me) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no {what}: {:?} {:?}",
+                    gm.notice,
+                    me.notice
+                );
+                gm.update(crate::i18n::Lang::Ru);
+                me.update(crate::i18n::Lang::Ru);
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        until("online", &mut gm, &mut me, &|gm, me| {
+            gm.link == play::Link::Online && me.link == play::Link::Online && me.me.is_some()
+        });
+        assert!(me.map.scene.is_none(), "no scene is shown yet");
+
+        // The first scene becomes the one players see.
+        gm.live.create_scene("Таверна");
+        until("scene", &mut gm, &mut me, &|gm, me| {
+            gm.map.scene.is_some() && me.map.scene.is_some()
+        });
+        let scene_id = gm.map.scene.as_ref().unwrap().id.clone();
+
+        // A background uploaded by the GM; the scene takes its size.
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            420,
+            280,
+            image::Rgba([90, 60, 30, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        gm.images.upload(
+            &ctx,
+            Purpose::Background {
+                scene_id: scene_id.clone(),
+            },
+            "tavern.png".into(),
+            png.clone(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let asset = loop {
+            let mut done = gm.images.uploads();
+            if let Some(up) = done.pop() {
+                break up.result.expect("upload");
+            }
+            assert!(std::time::Instant::now() < deadline, "no upload");
+            thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!((asset.width, asset.height), (Some(420), Some(280)));
+        gm.live.update_scene(
+            &scene_id,
+            serde_json::json!({ "backgroundAssetId": asset.id, "width": 420, "height": 280 }),
+        );
+        until("background", &mut gm, &mut me, &|_, me| {
+            me.map
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.background.is_some() && s.width == 420.0)
+        });
+        // The player fetches it over the pinned connection.
+        let url = me
+            .map
+            .scene
+            .as_ref()
+            .unwrap()
+            .background
+            .clone()
+            .unwrap()
+            .url;
+        assert_eq!(pictures.get_bytes(&url).expect("picture"), png);
+
+        // A token of the player's character, and a hidden one of the GM's.
+        let my_id = me.me.clone().unwrap();
+        let scene = gm.map.scene.clone().unwrap();
+        gm.live.create_token(
+            &scene_id,
+            crate::ui::map::character_token(&scene, egui::pos2(100.0, 100.0), "Ия", Some(&my_id)),
+        );
+        let mut hidden =
+            crate::ui::map::character_token(&scene, egui::pos2(300.0, 100.0), "Огр", None);
+        hidden["hidden"] = serde_json::json!(true);
+        gm.live.create_token(&scene_id, hidden);
+        until("tokens", &mut gm, &mut me, &|gm, me| {
+            gm.map.scene.as_ref().unwrap().tokens.len() == 2
+                && me.map.scene.as_ref().unwrap().tokens.len() == 1
+        });
+        let token = me.map.scene.as_ref().unwrap().tokens[0].clone();
+        assert_eq!(
+            (token.name.as_str(), token.x, token.y),
+            ("Ия", 105.0, 105.0)
+        );
+
+        // The player drags their token; the GM sees it move.
+        me.live.drag_token(&token.id, 150.0, 120.0);
+        until("drag", &mut gm, &mut me, &|gm, _| {
+            gm.map.dragging.contains_key(&token.id)
+        });
+        me.live.move_token(&token.id, 175.0, 105.0);
+        until("move", &mut gm, &mut me, &|gm, _| {
+            gm.map
+                .scene
+                .as_ref()
+                .unwrap()
+                .token(&token.id)
+                .is_some_and(|t| t.x == 175.0)
+                && gm.map.dragging.is_empty()
+        });
+        // The GM's hidden token cannot be moved by the player.
+        let ogre = gm
+            .map
+            .scene
+            .as_ref()
+            .unwrap()
+            .tokens
+            .iter()
+            .find(|t| t.name == "Огр")
+            .unwrap()
+            .id
+            .clone();
+        me.live.move_token(&ogre, 35.0, 35.0);
+        until("refusal", &mut gm, &mut me, &|_, me| me.notice.is_some());
+
+        // A second scene shown to the players replaces the first.
+        gm.live.create_scene("Подвал");
+        until("second scene", &mut gm, &mut me, &|gm, _| {
+            gm.map.scenes.len() == 2
+        });
+        let cellar = gm
+            .map
+            .scenes
+            .iter()
+            .find(|s| s.name == "Подвал")
+            .unwrap()
+            .id
+            .clone();
+        gm.view(&cellar);
+        until("view", &mut gm, &mut me, &|gm, _| {
+            gm.map.scene.as_ref().is_some_and(|s| s.id == cellar) && !gm.map.showing_active()
+        });
+        assert_eq!(me.map.scene.as_ref().unwrap().name, "Таверна");
+        gm.live.activate_scene(&cellar);
+        until("activated", &mut gm, &mut me, &|gm, me| {
+            gm.map.showing_active() && me.map.scene.as_ref().is_some_and(|s| s.name == "Подвал")
+        });
+
+        drop(me);
+        drop(gm);
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
