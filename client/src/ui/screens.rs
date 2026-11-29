@@ -20,6 +20,8 @@ pub struct CampaignSummary {
 pub enum CampaignsAction {
     Open(String),
     CreateNew,
+    /// Join another GM's game with an invite.
+    Join,
 }
 
 /// Where the campaign list comes from.
@@ -76,9 +78,24 @@ pub fn campaigns(ui: &mut Ui, lang: Lang, state: CampaignsState<'_>) -> Option<C
             });
     }
 
-    let center = pos2(area.center().x, area.bottom() - size::PILL_HEIGHT / 2.0);
-    if widgets::pill_button(ui, center, tr(lang, Key::CampaignsNew)).clicked() {
+    let y = area.bottom() - size::PILL_HEIGHT / 2.0;
+    if widgets::pill_button(
+        ui,
+        pos2(area.center().x - 90.0, y),
+        tr(lang, Key::CampaignsNew),
+    )
+    .clicked()
+    {
         action = Some(CampaignsAction::CreateNew);
+    }
+    if widgets::pill_button(
+        ui,
+        pos2(area.center().x + 90.0, y),
+        tr(lang, Key::CampaignsJoin),
+    )
+    .clicked()
+    {
+        action = Some(CampaignsAction::Join);
     }
     action
 }

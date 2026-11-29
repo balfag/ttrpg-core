@@ -88,6 +88,7 @@ func run() int {
 		return 1
 	}
 
+	var certDER []byte
 	if cfg.TLS == "auto" {
 		hosts, err := lan.Hosts()
 		if err != nil {
@@ -101,6 +102,7 @@ func run() int {
 			return 1
 		}
 		logger.Info("tls certificate", "created", created, "hosts", hosts)
+		certDER = cert.Certificate[0]
 		ln = lan.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	}
 
@@ -108,6 +110,9 @@ func run() int {
 	if err != nil {
 		logger.Error("create app", "err", err)
 		return 1
+	}
+	if certDER != nil {
+		a.SetCertificate(certDER)
 	}
 	if err := a.Run(ctx, ln); err != nil {
 		logger.Error("run", "err", err)

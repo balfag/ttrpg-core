@@ -12,6 +12,8 @@ use crate::i18n::Lang;
 #[serde(default)]
 pub struct Settings {
     pub language: Lang,
+    /// The name last used to join a game.
+    pub player_name: String,
 }
 
 impl Settings {
@@ -56,7 +58,10 @@ mod tests {
     #[test]
     fn save_then_load() {
         let path = temp_file("roundtrip");
-        let settings = Settings { language: Lang::En };
+        let settings = Settings {
+            language: Lang::En,
+            player_name: "Арвен".into(),
+        };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

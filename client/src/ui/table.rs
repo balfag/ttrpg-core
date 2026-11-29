@@ -3,7 +3,7 @@
 //! are saved after a short pause; actions run here, on the GM's machine, and
 //! only their outcome goes to the server.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CornerRadius, Frame, Margin, Rect, RichText, Stroke, Ui, vec2};
@@ -14,6 +14,7 @@ use crate::system::dice::DiceSource;
 use crate::system::engine::{Engine, Values};
 use crate::system::package::{FieldType, Value};
 use crate::theme::{color, family, size};
+use crate::ui::play::{self, HostAction, HostView, Link, LiveState};
 use crate::ui::sheet::{self, caption};
 use crate::ui::systems::SystemsView;
 use crate::ui::widgets;
@@ -22,7 +23,6 @@ use crate::ui::widgets;
 const SAVE_DELAY: Duration = Duration::from_millis(700);
 pub const PANEL_WIDTH: f32 = 420.0;
 const CHAT_HEIGHT: f32 = 260.0;
-const MAX_CHAT: usize = 200;
 /// The field that names a character, if a package has it.
 const NAME_FIELD: &str = "name";
 const MAX_NAME: usize = 100;
@@ -101,10 +101,7 @@ impl Table {
 
     pub fn posted(&mut self, message: ChatMessage) {
         self.notice = None;
-        self.chat.push(message);
-        if self.chat.len() > MAX_CHAT {
-            self.chat.remove(0);
-        }
+        play::push_chat(&mut self.chat, message);
     }
 
     fn selected_mut(&mut self) -> Option<&mut Character> {
@@ -199,13 +196,22 @@ fn valid_name(name: &str) -> Option<String> {
 }
 
 /// Draws the panel along the right edge of `area`.
+/// What the panel asked for this frame.
+#[derive(Debug, Default)]
+pub struct PanelOut {
+    pub table: Option<TableAction>,
+    pub host: Option<HostAction>,
+}
+
 pub fn show(
     ui: &mut Ui,
     lang: Lang,
     table: &mut Table,
     systems: &SystemsView,
     area: Rect,
-) -> Option<TableAction> {
+    host: &mut HostView,
+    mut live: Option<&mut LiveState>,
+) -> PanelOut {
     let rect = Rect::from_min_max(
         egui::pos2(
             area.right() - size::GUTTER - PANEL_WIDTH,
@@ -213,7 +219,7 @@ pub fn show(
         ),
         egui::pos2(area.right() - size::GUTTER, area.bottom() - size::GUTTER),
     );
-    let mut out = None;
+    let mut out = PanelOut::default();
     let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     Frame::NONE
         .fill(color::BG)
@@ -230,9 +236,21 @@ pub fn show(
             let top_rect =
                 Rect::from_min_max(inner.min, egui::pos2(inner.right(), chat_rect.top() - 12.0));
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(top_rect));
-            out = characters(&mut top, lang, table, systems);
+            top.set_clip_rect(top_rect.intersect(ui.clip_rect()));
+            out.host = play::host_card(&mut top, lang, host, &table.campaign_id, live.as_deref());
+            top.add_space(10.0);
+            out.table = characters(&mut top, lang, table, systems);
             let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
-            chat(&mut chat_ui, lang, &table.chat);
+            let names = live.as_ref().map(|l| l.names()).unwrap_or_default();
+            let input = live
+                .as_deref_mut()
+                .filter(|l| l.link == Link::Online)
+                .map(|l| &mut l.input);
+            if chat(&mut chat_ui, lang, &table.chat, &names, input)
+                && let Some(l) = live
+            {
+                l.send_input();
+            }
         });
     if let Some(wait) = table.save_wait() {
         ui.ctx().request_repaint_after(wait);
@@ -295,30 +313,34 @@ fn characters(
         table.confirm_delete = false;
     }
     let engine = table.system_id.as_deref().and_then(|id| systems.engine(id));
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let can = engine.is_some() && !table.loading;
-        let name = valid_name(&table.new_name);
-        let button = ui.add_enabled(
-            can && name.is_some(),
-            egui::Button::new(tr(lang, Key::Create)),
-        );
-        let edit = egui::TextEdit::singleline(&mut table.new_name)
-            .hint_text(tr(lang, Key::TableCharacterName))
-            .desired_width(ui.available_width())
-            .margin(Margin::symmetric(8, 5));
-        let field = ui.add_enabled(can, edit);
-        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if let Some(name) = name
-            && can
-            && (button.clicked() || enter)
-        {
-            out = Some(TableAction::Create {
-                values: new_values(engine, &name),
-                name,
-            });
-            table.new_name.clear();
-        }
-    });
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 30.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let can = engine.is_some() && !table.loading;
+            let name = valid_name(&table.new_name);
+            let button = ui.add_enabled(
+                can && name.is_some(),
+                egui::Button::new(tr(lang, Key::Create)),
+            );
+            let edit = egui::TextEdit::singleline(&mut table.new_name)
+                .hint_text(tr(lang, Key::TableCharacterName))
+                .desired_width(ui.available_width())
+                .margin(Margin::symmetric(8, 5));
+            let field = ui.add_enabled(can, edit);
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(name) = name
+                && can
+                && (button.clicked() || enter)
+            {
+                out = Some(TableAction::Create {
+                    values: new_values(engine, &name),
+                    name,
+                });
+                table.new_name.clear();
+            }
+        },
+    );
     ui.add_space(10.0);
 
     if table.loading {
@@ -409,7 +431,16 @@ fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).color(color::TEXT_MUTED)).wrap());
 }
 
-fn chat(ui: &mut Ui, lang: Lang, messages: &[ChatMessage]) {
+/// The chat card; with `input`, a line to type in at the bottom. Returns
+/// whether the line was sent (Enter).
+pub fn chat(
+    ui: &mut Ui,
+    lang: Lang,
+    messages: &[ChatMessage],
+    names: &BTreeMap<String, String>,
+    input: Option<&mut String>,
+) -> bool {
+    let mut sent = false;
     Frame::NONE
         .fill(color::CARD)
         .stroke(Stroke::new(1.0, color::BORDER))
@@ -418,25 +449,59 @@ fn chat(ui: &mut Ui, lang: Lang, messages: &[ChatMessage]) {
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.label(caption(tr(lang, Key::TableChat)));
-            if messages.is_empty() {
-                hint(ui, tr(lang, Key::TableChatEmpty));
-                return;
-            }
-            egui::ScrollArea::vertical()
-                .id_salt("table_chat")
-                .auto_shrink([false, false])
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
-                    for m in messages {
-                        message(ui, m);
-                        ui.add_space(6.0);
+            if let Some(line) = input {
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(line)
+                            .hint_text(tr(lang, Key::ChatInputHint))
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(8, 6)),
+                    );
+                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        sent = !line.trim().is_empty();
+                        edit.request_focus();
                     }
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        messages_list(ui, lang, messages, names);
+                    });
                 });
+            } else {
+                messages_list(ui, lang, messages, names);
+            }
+        });
+    sent
+}
+
+fn messages_list(
+    ui: &mut Ui,
+    lang: Lang,
+    messages: &[ChatMessage],
+    names: &BTreeMap<String, String>,
+) {
+    if messages.is_empty() {
+        hint(ui, tr(lang, Key::TableChatEmpty));
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("table_chat")
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+            for m in messages {
+                let author = m
+                    .author_player_id
+                    .as_ref()
+                    .and_then(|id| names.get(id))
+                    .map(String::as_str);
+                message(ui, m, author);
+                ui.add_space(6.0);
+            }
         });
 }
 
-fn message(ui: &mut Ui, m: &ChatMessage) {
+fn message(ui: &mut Ui, m: &ChatMessage, author: Option<&str>) {
     let strong = |text: String| {
         RichText::new(text)
             .color(color::TEXT)
@@ -465,7 +530,8 @@ fn message(ui: &mut Ui, m: &ChatMessage) {
             .result
             .as_ref()
             .map_or_else(|| "?".to_owned(), |x| x.total.to_string());
-        sheet::log_line(ui, &format!("🎲 {label} = {total}"), false);
+        let who = author.map(|a| format!("{a}: ")).unwrap_or_default();
+        sheet::log_line(ui, &format!("🎲 {who}{label} = {total}"), false);
     } else if let Some(h) = &m.handout {
         ui.add(egui::Label::new(strong(format!("📜 {}", h.title))).wrap());
     } else if let Some(text) = &m.text {
@@ -474,7 +540,25 @@ fn message(ui: &mut Ui, m: &ChatMessage) {
         } else {
             color::TEXT
         };
-        ui.add(egui::Label::new(RichText::new(text).color(c)).wrap());
+        let mut job = egui::text::LayoutJob::default();
+        if let Some(a) = author {
+            RichText::new(format!("{a}: "))
+                .color(color::TEXT)
+                .family(egui::FontFamily::Name(family::MEDIUM.into()))
+                .append_to(
+                    &mut job,
+                    ui.style(),
+                    egui::FontSelection::Default,
+                    egui::Align::Min,
+                );
+        }
+        RichText::new(text).color(c).append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Min,
+        );
+        ui.add(egui::Label::new(job).wrap());
     }
 }
 

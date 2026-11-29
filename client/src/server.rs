@@ -57,6 +57,19 @@ pub struct Ready {
     /// One-time GM sign-in token, set once the GM account exists.
     #[serde(default)]
     pub gm_token: Option<String>,
+    /// Hex SHA-256 of the certificate players see; set when TLS is on.
+    #[serde(default)]
+    pub cert_sha256: Option<String>,
+}
+
+/// Who can reach the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exposure {
+    /// Only this computer, over plain HTTP.
+    Local,
+    /// The local network too, over HTTPS with a self-signed certificate;
+    /// port 0 picks a free one.
+    Lan { port: u16 },
 }
 
 /// Parses a stdout line; anything but a ready line gives `None`.
@@ -80,20 +93,26 @@ pub struct ServerProcess {
 
 impl ServerProcess {
     /// Unpacks and starts the embedded server and waits until it serves.
-    pub fn start(dirs: &DataDirs) -> Result<(Self, Ready)> {
+    pub fn start(dirs: &DataDirs, exposure: Exposure) -> Result<(Self, Ready)> {
         let exe = unpack(&dirs.runtime, SERVER_BIN)
             .with_context(|| format!("unpack the server into {}", dirs.runtime.display()))?;
         let log_path = dirs.logs.join("server.log");
-        let log =
-            File::create(&log_path).with_context(|| format!("create {}", log_path.display()))?;
+        // Appends, so a restart for the LAN keeps the earlier run's log.
+        let log = File::options()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .with_context(|| format!("open {}", log_path.display()))?;
 
         let mut cmd = Command::new(&exe);
-        cmd.arg("-host")
-            .arg("-data-dir")
-            .arg(&dirs.server)
-            // Loopback only until the GM starts a game for players.
-            .args(["-http-addr", "127.0.0.1:0", "-tls", "off"])
-            .current_dir(&dirs.root)
+        cmd.arg("-host").arg("-data-dir").arg(&dirs.server);
+        match exposure {
+            Exposure::Local => cmd.args(["-http-addr", "127.0.0.1:0", "-tls", "off"]),
+            Exposure::Lan { port } => cmd
+                .args(["-http-addr", &format!(":{port}")])
+                .args(["-tls", "auto"]),
+        };
+        cmd.current_dir(&dirs.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log));

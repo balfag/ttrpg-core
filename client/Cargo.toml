@@ -25,7 +25,11 @@ getrandom = "0.4"
 # Game systems: scripts in sandboxed Luau, package manifests in TOML.
 mlua = { version = "0.12", features = ["luau"] }
 toml = "1"
+# Players reach the GM over TLS pinned to the certificate fingerprint in the invite.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.11"
 png = { version = "0.18", optional = true }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
 [profile.release]
 lto = "thin"
