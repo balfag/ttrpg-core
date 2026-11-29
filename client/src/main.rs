@@ -1,0 +1,48 @@
+//! TTRPG CORE client. Portable: everything it writes stays in `data/` next
+//! to the executable (see ADR-0016).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod i18n;
+mod paths;
+mod settings;
+mod theme;
+mod ui;
+
+use anyhow::{Context, Result, anyhow};
+use eframe::egui;
+
+use crate::app::{App, LaunchOptions};
+use crate::paths::DataDirs;
+
+fn main() -> Result<()> {
+    let opts = LaunchOptions::parse(std::env::args().skip(1))?;
+    let dirs = DataDirs::beside_exe()?;
+    dirs.create_all()
+        .with_context(|| format!("create data folder {}", dirs.root.display()))?;
+
+    // Libraries and child processes that need scratch space must not leave
+    // the app folder, so point the temp variables into it.
+    // SAFETY: nothing else runs yet: no threads exist that could read the
+    // environment concurrently.
+    unsafe {
+        for var in ["TMP", "TEMP", "TMPDIR"] {
+            std::env::set_var(var, &dirs.tmp);
+        }
+    }
+
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("TTRPG CORE")
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([960.0, 640.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "TTRPG CORE",
+        native,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, dirs, opts)))),
+    )
+    .map_err(|err| anyhow!("run the window: {err}"))
+}

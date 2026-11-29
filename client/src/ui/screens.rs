@@ -1,0 +1,156 @@
+//! Screens inside the main panel.
+
+use eframe::egui::{self, Rect, Ui, pos2, vec2};
+
+use crate::i18n::{Key, Lang, tr};
+use crate::theme::{color, size};
+use crate::ui::canvas::Canvas;
+use crate::ui::widgets;
+
+/// A campaign as listed on the home screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CampaignSummary {
+    pub id: String,
+    pub name: String,
+}
+
+/// What the campaigns screen asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CampaignsAction {
+    Open(String),
+    CreateNew,
+}
+
+/// Grid of campaign cards with the primary "new" button at the bottom.
+pub fn campaigns(ui: &mut Ui, lang: Lang, list: &[CampaignSummary]) -> Option<CampaignsAction> {
+    let area = ui.max_rect();
+    let mut action = None;
+
+    if list.is_empty() {
+        widgets::empty_state(ui, area, tr(lang, Key::CampaignsEmpty));
+    } else {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(size::GUTTER, size::GUTTER);
+                ui.horizontal_wrapped(|ui| {
+                    for campaign in list {
+                        if widgets::campaign_card(ui, &campaign.name).clicked() {
+                            action = Some(CampaignsAction::Open(campaign.id.clone()));
+                        }
+                    }
+                });
+                // Room for the floating button so the last row stays reachable.
+                ui.add_space(size::PILL_HEIGHT + size::GUTTER);
+            });
+    }
+
+    let center = pos2(area.center().x, area.bottom() - size::PILL_HEIGHT / 2.0);
+    if widgets::pill_button(ui, center, tr(lang, Key::CampaignsNew)).clicked() {
+        action = Some(CampaignsAction::CreateNew);
+    }
+    action
+}
+
+pub fn systems(ui: &mut Ui, lang: Lang) {
+    widgets::empty_state(ui, ui.max_rect(), tr(lang, Key::SystemsEmpty));
+}
+
+/// Settings form; returns the newly chosen language, if any.
+pub fn settings(ui: &mut Ui, lang: Lang, data_dir: &std::path::Path) -> Option<Lang> {
+    let mut chosen = None;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new(tr(lang, Key::SettingsLanguage)).color(color::TEXT_MUTED));
+            ui.horizontal(|ui| {
+                for option in Lang::ALL {
+                    if widgets::bar_toggle(ui, option.native_name(), option == lang).clicked()
+                        && option != lang
+                    {
+                        chosen = Some(option);
+                    }
+                }
+            });
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new(tr(lang, Key::SettingsDataFolder)).color(color::TEXT_MUTED),
+            );
+            ui.label(
+                egui::RichText::new(data_dir.display().to_string())
+                    .monospace()
+                    .color(color::TEXT),
+            );
+        });
+    });
+    chosen
+}
+
+/// Tool chosen in the in-game toolbar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Select,
+    Ruler,
+    Ping,
+    Draw,
+    Fog,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 5] = [Tool::Select, Tool::Ruler, Tool::Ping, Tool::Draw, Tool::Fog];
+
+    fn label(self) -> Key {
+        match self {
+            Tool::Select => Key::ToolSelect,
+            Tool::Ruler => Key::ToolRuler,
+            Tool::Ping => Key::ToolPing,
+            Tool::Draw => Key::ToolDraw,
+            Tool::Fog => Key::ToolFog,
+        }
+    }
+}
+
+/// State of the in-game screen.
+#[derive(Debug, Default)]
+pub struct GameView {
+    pub canvas: Canvas,
+    pub tool: Tool,
+}
+
+/// Canvas filling the main panel with the tool bar floating at the bottom.
+pub fn game(ui: &mut Ui, lang: Lang, view: &mut GameView, panel: Rect) {
+    view.canvas.show(ui, panel);
+
+    // Lay the tools out once off-screen to learn their width, then centre the bar.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let content: f32 = Tool::ALL
+        .iter()
+        .map(|t| {
+            ui.painter()
+                .layout_no_wrap(tr(lang, t.label()).to_owned(), font.clone(), color::TEXT)
+                .size()
+                .x
+                + 20.0
+        })
+        .sum::<f32>()
+        + 2.0 * (Tool::ALL.len() as f32 - 1.0)
+        + 12.0;
+    let width = content.max(size::TOOLBAR_MIN_WIDTH);
+    let bar = Rect::from_center_size(
+        pos2(
+            panel.center().x,
+            panel.bottom() - size::GUTTER - size::TOOLBAR_HEIGHT / 2.0,
+        ),
+        vec2(width, size::TOOLBAR_HEIGHT),
+    );
+    widgets::floating_bar(ui, bar, |ui| {
+        ui.add_space(((width - content) / 2.0).max(0.0));
+        for tool in Tool::ALL {
+            if widgets::bar_toggle(ui, tr(lang, tool.label()), view.tool == tool).clicked() {
+                view.tool = tool;
+            }
+        }
+    });
+}
