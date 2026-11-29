@@ -69,6 +69,8 @@ pub struct ChatMessage {
     pub id: String,
     pub kind: String,
     #[serde(default)]
+    pub author_player_id: Option<String>,
+    #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]
     pub roll: Option<ChatRoll>,
@@ -96,6 +98,13 @@ pub struct ChatHandout {
     pub title: String,
 }
 
+/// An active game session; `link` is the game link players open.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GameSession {
+    pub id: String,
+    pub link: String,
+}
+
 pub struct Api {
     agent: Agent,
     base: String,
@@ -115,6 +124,18 @@ impl Api {
             base: base_url.trim_end_matches('/').to_owned(),
             cookie: None,
         }
+    }
+
+    /// `host:port` of the server, without the scheme.
+    pub fn authority(&self) -> &str {
+        self.base
+            .split_once("://")
+            .map_or(self.base.as_str(), |(_, rest)| rest)
+    }
+
+    /// The session cookie (`name=value`) once signed in.
+    pub fn cookie(&self) -> Option<&str> {
+        self.cookie.as_deref()
     }
 
     /// Creates the GM account with a random password nobody needs to know.
@@ -256,6 +277,42 @@ impl Api {
         }
         .with_context(|| format!("{method} {path}"))?;
         read_json(resp)
+    }
+
+    /// Starts a game session in the campaign, ending any other one.
+    pub fn start_game_session(&self, campaign_id: &str) -> Result<GameSession> {
+        let resp = self
+            .with_cookie(self.agent.post(format!(
+                "{}/api/campaigns/{campaign_id}/game-sessions",
+                self.base
+            )))
+            .send_empty()
+            .context("POST /api/campaigns/{id}/game-sessions")?;
+        read_json(resp)
+    }
+
+    pub fn end_game_session(&self, session_id: &str) -> Result<()> {
+        let resp = self
+            .with_cookie(
+                self.agent
+                    .post(format!("{}/api/game-sessions/{session_id}/end", self.base)),
+            )
+            .send_empty()
+            .context("POST /api/game-sessions/{id}/end")?;
+        check_status(resp).map(|_| ())
+    }
+
+    /// LAN addresses players can use, best first.
+    pub fn lan_hosts(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Addresses {
+            hosts: Vec<String>,
+        }
+        let resp = self
+            .with_cookie(self.agent.get(format!("{}/api/net/addresses", self.base)))
+            .call()
+            .context("GET /api/net/addresses")?;
+        Ok(read_json::<Addresses>(resp)?.hosts)
     }
 
     fn with_cookie<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {

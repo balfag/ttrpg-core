@@ -8,11 +8,15 @@ use eframe::egui::{
 };
 
 use crate::api::{Character, ChatAction, ChatMessage};
-use crate::backend::{Backend, Request, Update};
+use crate::backend::{self as backend_mod, Backend, Request, Update};
 use crate::i18n::{Key, Lang, tr};
+use crate::identity::Identity;
+use crate::live::{Live, Target};
 use crate::paths::DataDirs;
+use crate::remote::{JoinError, Joined};
 use crate::settings::Settings;
 use crate::theme::{self, color, size};
+use crate::ui::play::{self, HostAction, HostView, JoinAction, JoinDialog, LiveState};
 use crate::ui::screens::{
     self, CampaignSummary, CampaignsAction, CampaignsState, DialogAction, GameView,
     NewCampaignDialog,
@@ -28,6 +32,8 @@ pub enum Screen {
     Systems,
     Settings,
     Game,
+    /// A game on another GM's computer.
+    Play,
 }
 
 impl Screen {
@@ -37,6 +43,7 @@ impl Screen {
             "systems" => Screen::Systems,
             "settings" => Screen::Settings,
             "game" => Screen::Game,
+            "play" => Screen::Play,
             other => bail!("unknown screen {other:?}"),
         })
     }
@@ -107,6 +114,15 @@ pub struct App {
     game: GameView,
     /// Characters and chat of the open campaign.
     table: Option<Table>,
+    /// The GM's game open to players, and the GM's live view of it.
+    host: HostView,
+    gm_live: Option<LiveState>,
+    /// A game the user joined as a player.
+    play: Option<LiveState>,
+    play_view: GameView,
+    join: Option<JoinDialog>,
+    joining: Option<std::sync::mpsc::Receiver<Result<Joined, JoinError>>>,
+    ctx: egui::Context,
     dialog: Option<NewCampaignDialog>,
     systems: SystemsView,
     screenshot: Option<PathBuf>,
@@ -140,8 +156,21 @@ impl App {
             (Source::Preview, Some(c)) => Some(preview_table(c)),
             _ => None,
         };
+        let preview = matches!(source, Source::Preview);
+        let (host, gm_live) = match &open_campaign {
+            Some(c) if preview => (preview_hosting(&c.id), Some(preview_live(true))),
+            _ => (HostView::default(), None),
+        };
+        let play = (preview && opts.screen == Some(Screen::Play)).then(|| preview_live(false));
         Self {
             table,
+            host,
+            gm_live,
+            play,
+            play_view: GameView::default(),
+            join: None,
+            joining: None,
+            ctx: cc.egui_ctx.clone(),
             settings,
             screen: opts.screen.unwrap_or(Screen::Campaigns),
             source,
@@ -226,6 +255,28 @@ impl App {
                         t.notice = Some(tr(lang, key).to_owned());
                     }
                 }
+                Update::Hosting(hosting) => {
+                    self.host.busy = false;
+                    self.host.error = None;
+                    let target = Target::Local {
+                        authority: hosting.local.authority.clone(),
+                        cookie: hosting.local.cookie.clone(),
+                    };
+                    self.gm_live = Some(LiveState::new(Live::connect(target, self.ctx.clone())));
+                    self.host.hosting = Some(*hosting);
+                }
+                Update::HostFailed { code } => {
+                    self.host.busy = false;
+                    self.host.error = Some(if code == "no_lan" {
+                        Key::HostNoLan
+                    } else {
+                        Key::HostFailed
+                    });
+                }
+                Update::GameEnded => {
+                    self.host = HostView::default();
+                    self.gm_live = None;
+                }
                 Update::RequestFailed { code } => {
                     if let Some(dialog) = &mut self.dialog {
                         dialog.busy = false;
@@ -273,23 +324,34 @@ impl App {
                     self.screen = Screen::Campaigns;
                 }
 
-                if self.screen == Screen::Game {
-                    if let Some(campaign) = &self.open_campaign {
+                if matches!(self.screen, Screen::Game | Screen::Play) {
+                    let title = match self.screen {
+                        Screen::Play => self.play.as_ref().and_then(|p| p.campaign_name.clone()),
+                        _ => self.open_campaign.as_ref().map(|c| c.name.clone()),
+                    };
+                    if let Some(title) = title {
                         ui.painter().text(
                             bar.center(),
                             Align2::CENTER_CENTER,
-                            &campaign.name,
+                            title,
                             egui::TextStyle::Body.resolve(ui.style()),
                             color::TEXT,
                         );
                     }
-                    let back = tr(lang, Key::GameBack);
+                    let back = if self.screen == Screen::Play {
+                        tr(lang, Key::PlayLeave)
+                    } else {
+                        tr(lang, Key::GameBack)
+                    };
                     let width = text_width(ui, back);
                     let rect = Rect::from_min_size(
                         pos2(content.right() - width, content.top()),
                         vec2(width, content.height()),
                     );
                     if widgets::nav_link(&mut row(ui, rect), back, false).clicked() {
+                        if self.screen == Screen::Play {
+                            self.play = None;
+                        }
                         self.screen = Screen::Campaigns;
                     }
                     return;
@@ -323,7 +385,8 @@ impl App {
             bottom: size::GUTTER as i8,
         });
         egui::CentralPanel::default().frame(outer).show(ui, |ui| {
-            let in_game = self.screen == Screen::Game && self.open_campaign.is_some();
+            let in_game = (self.screen == Screen::Game && self.open_campaign.is_some())
+                || (self.screen == Screen::Play && self.play.is_some());
             let mut frame = widgets::main_panel_frame();
             if in_game {
                 frame = frame.inner_margin(Margin::ZERO);
@@ -352,15 +415,40 @@ impl App {
                             ),
                         );
                         screens::game(ui, lang, &mut self.game, rect, free);
-                        let action = self
-                            .table
-                            .as_mut()
-                            .and_then(|t| table::show(ui, lang, t, &self.systems, rect));
-                        if let Some(action) = action {
-                            self.table_action(action);
+                        let out = self.table.as_mut().map(|t| {
+                            table::show(
+                                ui,
+                                lang,
+                                t,
+                                &self.systems,
+                                rect,
+                                &mut self.host,
+                                self.gm_live.as_mut(),
+                            )
+                        });
+                        if let Some(out) = out {
+                            if let Some(action) = out.table {
+                                self.table_action(action);
+                            }
+                            if let Some(action) = out.host {
+                                self.host_action(action);
+                            }
                         }
                     }
-                    Screen::Game => self.screen = Screen::Campaigns,
+                    Screen::Play if in_game => {
+                        let free = Rect::from_min_max(
+                            rect.min,
+                            pos2(
+                                rect.right() - table::PANEL_WIDTH - size::GUTTER,
+                                rect.bottom(),
+                            ),
+                        );
+                        screens::game(ui, lang, &mut self.play_view, rect, free);
+                        if let Some(state) = &mut self.play {
+                            play::player_panel(ui, lang, state, rect);
+                        }
+                    }
+                    Screen::Game | Screen::Play => self.screen = Screen::Campaigns,
                 }
             });
             if in_game {
@@ -404,6 +492,12 @@ impl App {
                         backend.send(Request::OpenCampaign(c.id.clone()));
                         Table::new(c.id.clone(), c.system_id.clone())
                     }
+                });
+            }
+            Some(CampaignsAction::Join) => {
+                self.join = Some(JoinDialog {
+                    name: self.settings.player_name.clone(),
+                    ..JoinDialog::default()
                 });
             }
             Some(CampaignsAction::CreateNew) => {
@@ -471,6 +565,103 @@ impl App {
         }
     }
 
+    fn host_action(&mut self, action: HostAction) {
+        let Source::Server { backend, .. } = &self.source else {
+            return;
+        };
+        self.host.busy = true;
+        self.host.error = None;
+        match action {
+            HostAction::Open => {
+                if let Some(t) = &self.table {
+                    backend.send(Request::HostGame {
+                        campaign_id: t.campaign_id.clone(),
+                    });
+                }
+            }
+            HostAction::End => {
+                self.gm_live = None;
+                backend.send(Request::EndGame);
+            }
+        }
+    }
+
+    /// Live events of the GM's game and of a joined game.
+    fn update_live(&mut self) {
+        if let Some(live) = &mut self.gm_live {
+            let hosted = self.host.hosting.as_ref().map(|h| h.campaign_id.clone());
+            for m in live.update() {
+                if let Some(t) = self
+                    .table
+                    .as_mut()
+                    .filter(|t| Some(&t.campaign_id) == hosted.as_ref())
+                {
+                    t.posted(m);
+                }
+            }
+            // A rejected line or roll shows where the GM is looking.
+            if let Some(notice) = live.notice.take()
+                && let Some(t) = &mut self.table
+            {
+                t.notice = Some(notice);
+            }
+        }
+        if let Some(play) = &mut self.play {
+            play.update();
+        }
+    }
+
+    fn join_dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
+        if let Some(rx) = &self.joining
+            && let Ok(result) = rx.try_recv()
+        {
+            self.joining = None;
+            match result {
+                Ok(joined) => {
+                    let mut state = LiveState::new(Live::connect(
+                        Target::Remote(Box::new(joined.remote)),
+                        ctx.clone(),
+                    ));
+                    state.campaign_name = Some(joined.campaign_name);
+                    self.play = Some(state);
+                    self.play_view = GameView::default();
+                    self.join = None;
+                    self.screen = Screen::Play;
+                }
+                Err(err) => {
+                    if let Some(d) = &mut self.join {
+                        d.busy = false;
+                        d.error = Some(play::join_error(lang, &err));
+                    }
+                }
+            }
+        }
+        let Some(dialog) = &mut self.join else { return };
+        match play::join_dialog(ctx, lang, dialog) {
+            Some(JoinAction::Close) => self.join = None,
+            Some(JoinAction::Submit { invite, name }) => {
+                let identity =
+                    match Identity::load_or_create(&self.dirs.client.join("identity.json")) {
+                        Ok(identity) => identity,
+                        Err(err) => {
+                            dialog.error = Some(format!("{err:#}"));
+                            return;
+                        }
+                    };
+                if self.settings.player_name != name {
+                    self.settings.player_name = name.clone();
+                    if let Err(err) = self.settings.save(&self.dirs.settings_file()) {
+                        eprintln!("settings: {err:#}");
+                    }
+                }
+                dialog.busy = true;
+                self.joining = Some(backend_mod::join_game(identity, invite, name, ctx.clone()));
+            }
+            None => {}
+        }
+    }
+
     fn dialog(&mut self, ctx: &egui::Context) {
         let lang = self.lang();
         let Some(dialog) = &mut self.dialog else {
@@ -534,10 +725,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.apply_updates();
+        self.update_live();
         self.top_bar(ui);
         self.main_panel(ui);
         self.flush_saves(self.screen != Screen::Game);
         self.dialog(&ctx);
+        self.join_dialog(&ctx);
         chrome::handle_resize(&ctx);
         self.handle_screenshot(&ctx);
     }
@@ -555,11 +748,68 @@ fn action_message(id: String, action: ChatAction) -> ChatMessage {
     ChatMessage {
         id,
         kind: "action".to_owned(),
+        author_player_id: None,
         text: None,
         roll: None,
         action: Some(action),
         handout: None,
     }
+}
+
+/// A game open to players, for checking the layout.
+fn preview_hosting(campaign_id: &str) -> HostView {
+    let invite = crate::invite::Invite::from_link(
+        "https://26.14.2.7:7777/play/q8Hc2LmN0pZr",
+        &"ab".repeat(32),
+    );
+    let mut view = HostView::default();
+    view.hosting = invite.map(|invite| backend_mod::Hosting {
+        campaign_id: campaign_id.to_owned(),
+        invite,
+        hosts: vec!["26.14.2.7".into(), "192.168.1.5".into()],
+        local: backend_mod::LocalAccess {
+            authority: String::new(),
+            cookie: String::new(),
+        },
+    });
+    view
+}
+
+/// Live players and chat, for checking the layout.
+fn preview_live(gm: bool) -> LiveState {
+    use crate::live::Player;
+    let mut state = LiveState::new(Live::idle());
+    state.link = play::Link::Online;
+    state.campaign_name = Some("Тени над Вельдом".into());
+    let player = |id: &str, name: &str, role: &str, online| Player {
+        id: id.into(),
+        display_name: name.into(),
+        color: String::new(),
+        role: role.into(),
+        online,
+    };
+    state.players = vec![
+        player("gm", "Мастер", "gm", true),
+        player("p1", "Арвен", "player", true),
+        player("p2", "Борин", "player", false),
+    ];
+    let text = |id: &str, author: &str, text: &str| ChatMessage {
+        id: id.into(),
+        kind: "text".into(),
+        author_player_id: Some(author.into()),
+        text: Some(text.into()),
+        roll: None,
+        action: None,
+        handout: None,
+    };
+    state.chat = vec![
+        text("m1", "p1", "Всем привет! Я на месте."),
+        text("m2", "gm", "Начинаем через минуту."),
+    ];
+    if !gm {
+        state.input = "/r 1d20+3".into();
+    }
+    state
 }
 
 /// A table with sample characters and chat, for checking the layout.

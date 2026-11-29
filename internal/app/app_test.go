@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -227,6 +229,20 @@ func TestAnnounce(t *testing.T) {
 		}
 		if strings.Contains(e.logs.String(), ready.GMToken) {
 			t.Error("logs contain the GM token")
+		}
+		if ready.CertSHA256 != "" {
+			t.Errorf("certSha256 = %q without TLS, want empty", ready.CertSHA256)
+		}
+
+		e.app.SetCertificate([]byte("der"))
+		e.out.Reset()
+		e.app.announce(context.Background(), e.ln)
+		ready = HostReady{}
+		if err := json.Unmarshal(e.out.Bytes(), &ready); err != nil {
+			t.Fatal(err)
+		}
+		if sum := sha256.Sum256([]byte("der")); ready.CertSHA256 != hex.EncodeToString(sum[:]) {
+			t.Errorf("certSha256 = %q, want the hex SHA-256 of the certificate", ready.CertSHA256)
 		}
 	})
 

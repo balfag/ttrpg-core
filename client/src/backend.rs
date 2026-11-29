@@ -8,9 +8,16 @@ use anyhow::{Context, Result};
 use eframe::egui;
 
 use crate::api::{Api, Campaign, Character, ChatAction, ChatMessage};
+use crate::identity::Identity;
+use crate::invite::Invite;
 use crate::paths::DataDirs;
-use crate::server::ServerProcess;
+use crate::remote::{self, JoinError, Joined};
+use crate::server::{Exposure, ServerProcess};
 use crate::system::engine::Values;
+
+/// Port the server tries first when the GM opens a game to the network, so
+/// the address and firewall rules stay the same from game to game.
+pub const LAN_PORT: u16 = 7777;
 
 /// Requests from the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +45,30 @@ pub enum Request {
         campaign_id: String,
         action: ChatAction,
     },
+    /// Open the server to the network and start a game in this campaign.
+    HostGame {
+        campaign_id: String,
+    },
+    /// End the game and close the server to the network again.
+    EndGame,
+}
+
+/// A game the GM is running for players.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hosting {
+    pub campaign_id: String,
+    pub invite: Invite,
+    /// Addresses of this computer, best first; the invite uses the first.
+    pub hosts: Vec<String>,
+    /// How the GM's own client reaches the server for the live table.
+    pub local: LocalAccess,
+}
+
+/// The loopback address and the GM's session cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalAccess {
+    pub authority: String,
+    pub cookie: String,
 }
 
 /// Results for the UI.
@@ -65,6 +96,12 @@ pub enum Update {
     TableFailed {
         code: String,
     },
+    Hosting(Box<Hosting>),
+    /// Hosting failed; "no_lan" when this computer has no network address.
+    HostFailed {
+        code: String,
+    },
+    GameEnded,
 }
 
 pub struct Backend {
@@ -124,6 +161,37 @@ impl Drop for Backend {
     }
 }
 
+/// Joins a GM's game on a thread of its own; the result arrives on the
+/// returned channel and `ctx` is repainted.
+pub fn join_game(
+    identity: Identity,
+    invite: Invite,
+    display_name: String,
+    ctx: egui::Context,
+) -> Receiver<Result<Joined, JoinError>> {
+    let (tx, rx) = mpsc::channel();
+    let worker_tx = tx.clone();
+    let spawned = thread::Builder::new().name("join".into()).spawn(move || {
+        let _ = worker_tx.send(remote::join(&identity, &invite, &display_name));
+        ctx.request_repaint();
+    });
+    if spawned.is_err() {
+        let _ = tx.send(Err(JoinError::Other("could not start a thread".into())));
+    }
+    rx
+}
+
+/// The running server and the GM's session with it.
+struct Host {
+    /// `None` only for a moment while the server restarts.
+    server: Option<ServerProcess>,
+    api: Api,
+    cert_sha256: Option<String>,
+    exposure: Exposure,
+    /// Id of the game session the GM is running.
+    game: Option<String>,
+}
+
 fn run(
     dirs: &DataDirs,
     requests: &Receiver<Request>,
@@ -135,10 +203,14 @@ fn run(
         ctx.request_repaint();
     };
 
-    let (_server, api) = match connect(dirs) {
-        Ok((server, api, campaigns)) => {
+    let started = connect(dirs, Exposure::Local).and_then(|host| {
+        let campaigns = host.api.campaigns()?;
+        Ok((host, campaigns))
+    });
+    let mut host = match started {
+        Ok((host, campaigns)) => {
             send(Update::Ready(campaigns));
-            (server, api)
+            host
         }
         Err(err) => {
             send(Update::StartFailed(format!("{err:#}")));
@@ -153,6 +225,7 @@ fn run(
                 code: error_code(&err),
             }
         };
+        let api = &host.api;
         let update = match request {
             Request::CreateCampaign(name) => match api.create_campaign(&name) {
                 Ok(campaign) => Update::CampaignCreated(campaign),
@@ -200,24 +273,126 @@ fn run(
             } => api
                 .post_action(&campaign_id, &action)
                 .map_or_else(table_failed, |m| Update::ChatPosted(Box::new(m))),
+            Request::HostGame { campaign_id } => match host_game(dirs, &mut host, &campaign_id) {
+                Ok(hosting) => Update::Hosting(Box::new(hosting)),
+                Err(err) => {
+                    eprintln!("host game: {err:#}");
+                    Update::HostFailed {
+                        code: error_code(&err),
+                    }
+                }
+            },
+            Request::EndGame => {
+                if let Err(err) = end_game(dirs, &mut host) {
+                    send(Update::StartFailed(format!("{err:#}")));
+                    return;
+                }
+                Update::GameEnded
+            }
         };
         send(update);
     }
 }
 
-fn connect(dirs: &DataDirs) -> Result<(ServerProcess, Api, Vec<Campaign>)> {
-    let (server, ready) = ServerProcess::start(dirs)?;
+/// Opens the server to the network if needed and starts a game session.
+fn host_game(dirs: &DataDirs, host: &mut Host, campaign_id: &str) -> Result<Hosting> {
+    if host.exposure == Exposure::Local {
+        // Another program may hold the preferred port; any port works
+        // because the invite carries it.
+        if let Err(err) = restart(dirs, host, Exposure::Lan { port: LAN_PORT }) {
+            eprintln!("port {LAN_PORT}: {err:#}");
+            restart(dirs, host, Exposure::Lan { port: 0 })?;
+        }
+    }
+    let hosts = host.api.lan_hosts()?;
+    if hosts.is_empty() {
+        return Err(NoLan.into());
+    }
+    let session = host.api.start_game_session(campaign_id)?;
+    host.game = Some(session.id);
+    let cert = host
+        .cert_sha256
+        .as_deref()
+        .context("the server gave no certificate fingerprint")?;
+    let invite = Invite::from_link(&session.link, cert)
+        .context("the server gave a game link that is not an invite")?;
+    let local = LocalAccess {
+        authority: host.api.authority().to_owned(),
+        cookie: host.api.cookie().context("no GM session")?.to_owned(),
+    };
+    Ok(Hosting {
+        campaign_id: campaign_id.to_owned(),
+        invite: invite.with_host(&hosts[0]),
+        hosts,
+        local,
+    })
+}
+
+/// Ends the running game and closes the server to the network.
+fn end_game(dirs: &DataDirs, host: &mut Host) -> Result<()> {
+    if let Some(id) = host.game.take()
+        && let Err(err) = host.api.end_game_session(&id)
+    {
+        eprintln!("end game: {err:#}");
+    }
+    if host.exposure == Exposure::Local {
+        return Ok(());
+    }
+    restart(dirs, host, Exposure::Local)
+}
+
+#[derive(Debug)]
+struct NoLan;
+
+impl std::fmt::Display for NoLan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this computer has no network address")
+    }
+}
+
+impl std::error::Error for NoLan {}
+
+/// Replaces the running server with one exposed as asked. If that fails, a
+/// local server comes back so the GM keeps their campaigns; only when that
+/// fails too is the error the caller's to handle with no server running.
+fn restart(dirs: &DataDirs, host: &mut Host, exposure: Exposure) -> Result<()> {
+    // The old server must let go of the database and port first.
+    drop(host.server.take());
+    match connect(dirs, exposure) {
+        Ok(new) => {
+            *host = new;
+            Ok(())
+        }
+        Err(err) => {
+            if exposure != Exposure::Local {
+                *host = connect(dirs, Exposure::Local)?;
+            }
+            Err(err)
+        }
+    }
+}
+
+fn connect(dirs: &DataDirs, exposure: Exposure) -> Result<Host> {
+    let (server, ready) = ServerProcess::start(dirs, exposure)?;
     let mut api = Api::new(&ready.base_url);
     match (&ready.setup_token, &ready.gm_token) {
         (Some(token), _) => api.setup(token).context("create the GM account")?,
         (None, Some(token)) => api.redeem_gm_token(token).context("sign in as the GM")?,
         (None, None) => anyhow::bail!("the server gave no sign-in token"),
     }
-    let campaigns = api.campaigns()?;
-    Ok((server, api, campaigns))
+    Ok(Host {
+        server: Some(server),
+        api,
+        cert_sha256: ready.cert_sha256,
+        exposure,
+        game: None,
+    })
 }
 
 fn error_code(err: &anyhow::Error) -> String {
+    if err.downcast_ref::<NoLan>().is_some() {
+        return "no_lan".to_owned();
+    }
     err.downcast_ref::<crate::api::ApiError>()
         .map_or_else(|| "network".to_owned(), |e| e.code.clone())
 }
@@ -226,28 +401,79 @@ fn error_code(err: &anyhow::Error) -> String {
 mod tests {
     use super::*;
 
-    /// Runs the real embedded server twice in a temporary folder: the first
-    /// run creates the GM account, the second signs in with the GM token.
+    /// Runs the real embedded server in a temporary folder: the first run
+    /// creates the GM account, a restart signs in with the GM token, then the
+    /// GM opens a game to the LAN and a player joins it with an invite.
     #[test]
     fn embedded_server_round_trip() {
         let base = std::env::temp_dir().join(format!("ttrpg-core-backend-{}", std::process::id()));
         let dirs = DataDirs::under(&base);
         dirs.create_all().unwrap();
 
-        let (server, api, campaigns) = connect(&dirs).expect("first start");
-        assert!(campaigns.is_empty());
-        let created = api.create_campaign("  Башня Алого Пламени ").unwrap();
+        let host = connect(&dirs, Exposure::Local).expect("first start");
+        assert!(host.api.campaigns().unwrap().is_empty());
+        let created = host.api.create_campaign("  Башня Алого Пламени ").unwrap();
         assert_eq!(created.name, "Башня Алого Пламени");
-        let err = api.create_campaign("   ").unwrap_err();
+        let err = host.api.create_campaign("   ").unwrap_err();
         assert_eq!(error_code(&err), "bad_request");
-        drop(server);
+        drop(host);
 
-        let (_server, _api, campaigns) = connect(&dirs).expect("second start");
+        let mut host = connect(&dirs, Exposure::Local).expect("second start");
+        let campaigns = host.api.campaigns().unwrap();
         assert_eq!(campaigns.len(), 1);
         assert_eq!(campaigns[0].id, created.id);
-        drop(_server);
+
+        match host_game(&dirs, &mut host, &created.id) {
+            Ok(hosting) => join_and_end(&dirs, &mut host, &hosting),
+            // A runner without a network interface cannot host; the rest of
+            // the round trip still ran.
+            Err(err) if error_code(&err) == "no_lan" => {}
+            Err(err) => panic!("host game: {err:#}"),
+        }
+        drop(host);
 
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn join_and_end(dirs: &DataDirs, host: &mut Host, hosting: &Hosting) {
+        assert!(matches!(host.exposure, Exposure::Lan { .. }));
+        let invite = Invite::parse(&hosting.invite.to_text()).expect("the invite parses");
+        let player = Identity {
+            id: "5f1c2b3a-0000-4000-8000-000000000001".into(),
+        };
+
+        let joined = remote::join(&player, &invite, "Арвен").expect("first join registers");
+        assert_eq!(joined.campaign_name, "Башня Алого Пламени");
+        let again = remote::join(&player, &invite, "ignored").expect("second join signs in");
+        assert_eq!(again.campaign_name, "Башня Алого Пламени");
+
+        let mut forged = invite.clone();
+        forged.cert_sha256[0] ^= 1;
+        assert_eq!(
+            remote::join(&player, &forged, "Арвен").err(),
+            Some(JoinError::Certificate)
+        );
+        let other = Identity {
+            id: "5f1c2b3a-0000-4000-8000-000000000002".into(),
+        };
+        assert_eq!(
+            remote::join(&other, &invite, " ").err(),
+            Some(JoinError::BadName)
+        );
+
+        let id = host.game.clone().unwrap();
+        host.api.end_game_session(&id).unwrap();
+        assert_eq!(
+            remote::join(&player, &invite, "Арвен").err(),
+            Some(JoinError::NoActiveGame)
+        );
+
+        end_game(dirs, host).expect("back to local");
+        assert_eq!(host.exposure, Exposure::Local);
+        assert_eq!(
+            remote::join(&player, &invite, "Арвен").err(),
+            Some(JoinError::Unreachable)
+        );
     }
 
     /// Waits for the next update from the worker.
@@ -365,6 +591,138 @@ mod tests {
         });
         assert!(matches!(next(&backend), Update::TableFailed { .. }));
 
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Waits until `live` sends an event matching `want`.
+    fn wait_live(
+        live: &crate::live::Live,
+        what: &str,
+        want: impl Fn(&crate::live::LiveEvent) -> bool,
+    ) -> crate::live::LiveEvent {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            for e in live.poll() {
+                if want(&e) {
+                    return e;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "no {what}");
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// The whole first slice through the worker and real sockets: the GM
+    /// opens a campaign to the network, a player joins with the invite, both
+    /// see each other's chat live, and ending the game ends the player's view.
+    #[test]
+    fn gm_and_player_chat_live() {
+        use crate::live::{Ended, Live, LiveEvent, Target};
+
+        let base = std::env::temp_dir().join(format!("ttrpg-core-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs = DataDirs::under(&base);
+        dirs.create_all().unwrap();
+        let ctx = egui::Context::default();
+        let backend = Backend::start(dirs, ctx.clone());
+        assert!(matches!(next(&backend), Update::Ready(_)));
+        backend.send(Request::CreateCampaign("Башня".into()));
+        let Update::CampaignCreated(campaign) = next(&backend) else {
+            panic!("campaign")
+        };
+
+        backend.send(Request::HostGame {
+            campaign_id: campaign.id.clone(),
+        });
+        let hosting = match next(&backend) {
+            Update::Hosting(h) => h,
+            // A runner without a network interface cannot host.
+            Update::HostFailed { code } if code == "no_lan" => return,
+            other => panic!("host: {other:?}"),
+        };
+        let gm = Live::connect(
+            Target::Local {
+                authority: hosting.local.authority.clone(),
+                cookie: hosting.local.cookie.clone(),
+            },
+            ctx.clone(),
+        );
+        let LiveEvent::Snapshot(snap) =
+            wait_live(&gm, "gm snapshot", |e| matches!(e, LiveEvent::Snapshot(_)))
+        else {
+            unreachable!()
+        };
+        assert!(snap.is_gm);
+        assert_eq!(snap.campaign_name.as_deref(), Some("Башня"));
+
+        // The player pastes the invite text the GM copied.
+        let invite = Invite::parse(&hosting.invite.to_text()).unwrap();
+        let player = Identity {
+            id: "5f1c2b3a-0000-4000-8000-0000000000aa".into(),
+        };
+        let joined = remote::join(&player, &invite, "Арвен").expect("join");
+        let mut me = Live::connect(Target::Remote(Box::new(joined.remote)), ctx.clone());
+        let LiveEvent::Snapshot(snap) = wait_live(&me, "player snapshot", |e| {
+            matches!(e, LiveEvent::Snapshot(_))
+        }) else {
+            unreachable!()
+        };
+        assert!(!snap.is_gm);
+        assert!(snap.players.iter().any(|p| p.display_name == "Арвен"));
+        let my_id = snap.player_id.clone().unwrap();
+
+        me.say("Привет, мастер");
+        let LiveEvent::Chat(m) = wait_live(&gm, "player's line at the GM", |e| {
+            matches!(e, LiveEvent::Chat(_))
+        }) else {
+            unreachable!()
+        };
+        assert_eq!(m.text.as_deref(), Some("Привет, мастер"));
+        assert_eq!(m.author_player_id.as_deref(), Some(my_id.as_str()));
+
+        me.say("/r 2d6+1");
+        let LiveEvent::Chat(m) = wait_live(
+            &gm,
+            "player's roll at the GM",
+            |e| matches!(e, LiveEvent::Chat(m) if m.kind == "roll"),
+        ) else {
+            unreachable!()
+        };
+        let total = m.roll.unwrap().result.unwrap().total;
+        assert!((3..=13).contains(&total), "{total}");
+
+        // A sheet action of the GM reaches the player.
+        let action = ChatAction {
+            system_id: "example".into(),
+            action_id: "rest".into(),
+            label: "Отдых".into(),
+            character: "Ия".into(),
+            lines: vec!["Ия отдыхает".into()],
+            rolls: Vec::new(),
+        };
+        backend.send(Request::PostAction {
+            campaign_id: campaign.id.clone(),
+            action: action.clone(),
+        });
+        assert!(matches!(next(&backend), Update::ChatPosted(_)));
+        let LiveEvent::Chat(m) = wait_live(
+            &me,
+            "GM's action at the player",
+            |e| matches!(e, LiveEvent::Chat(m) if m.kind == "action"),
+        ) else {
+            unreachable!()
+        };
+        assert_eq!(m.action, Some(action));
+
+        backend.send(Request::EndGame);
+        assert!(matches!(next(&backend), Update::GameEnded));
+        wait_live(&me, "game over", |e| {
+            matches!(e, LiveEvent::Ended(Ended::GameOver))
+        });
+
+        drop(me);
+        drop(gm);
         drop(backend);
         let _ = std::fs::remove_dir_all(&base);
     }

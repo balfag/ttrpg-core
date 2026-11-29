@@ -3,7 +3,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +55,14 @@ type App struct {
 
 	out         io.Writer              // where the sign-in link is printed; os.Stdout in New
 	openBrowser func(url string) error // openURL in New
+	certSHA256  string                 // hex SHA-256 of the TLS certificate; empty without TLS
+}
+
+// SetCertificate records the TLS certificate the server presents to the LAN,
+// so host mode can hand its fingerprint to the client for invites.
+func (a *App) SetCertificate(der []byte) {
+	sum := sha256.Sum256(der)
+	a.certSHA256 = hex.EncodeToString(sum[:])
 }
 
 // New assembles the application on an opened and migrated database.
@@ -242,6 +252,9 @@ type HostReady struct {
 	BaseURL    string `json:"baseUrl"`
 	SetupToken string `json:"setupToken,omitempty"`
 	GMToken    string `json:"gmToken,omitempty"`
+	// CertSHA256 is the hex SHA-256 of the DER certificate players see over
+	// TLS; empty when TLS is off. Invites carry it so the client can pin it.
+	CertSHA256 string `json:"certSha256,omitempty"`
 }
 
 func (a *App) announceHost(tcp *net.TCPAddr, gmExists bool, token string) {
@@ -249,7 +262,11 @@ func (a *App) announceHost(tcp *net.TCPAddr, gmExists bool, token string) {
 	if !tcp.IP.IsUnspecified() {
 		host = tcp.IP.String()
 	}
-	ready := HostReady{Event: "ready", BaseURL: "http://" + net.JoinHostPort(host, strconv.Itoa(tcp.Port))}
+	ready := HostReady{
+		Event:      "ready",
+		BaseURL:    "http://" + net.JoinHostPort(host, strconv.Itoa(tcp.Port)),
+		CertSHA256: a.certSHA256,
+	}
 	if gmExists {
 		ready.GMToken = token
 	} else {
