@@ -1,6 +1,6 @@
 # ADR-0014: рабочая область на dockview
 
-- **Статус:** accepted
+- **Статус:** superseded by [ADR-0016](0016-ttrpg-core-pivot.md) (2026-11-29)
 - **Дата:** 2026-10-29
 - **Supersedes:** —
 
