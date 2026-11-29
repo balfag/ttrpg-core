@@ -1,0 +1,105 @@
+# Example game system for TTRPG CORE. It exists to show the package format
+# and to test the core; it is not a finished game. Original content, CC0.
+
+id = "example"
+name = "Пример: Искра"
+version = "0.1.0"
+description = "Минимальная система: три характеристики, здоровье, проверки пулом d6 и атака d20."
+authors = ["TTRPG CORE"]
+license = "CC0-1.0"
+
+[[field]]
+id = "name"
+label = "Имя"
+type = "text"
+default = "Безымянный"
+
+[[field]]
+id = "body"
+label = "Тело"
+type = "number"
+default = 2
+min = 1
+max = 5
+hint = "Сила и выносливость"
+
+[[field]]
+id = "agility"
+label = "Ловкость"
+type = "number"
+default = 2
+min = 1
+max = 5
+
+[[field]]
+id = "mind"
+label = "Разум"
+type = "number"
+default = 2
+min = 1
+max = 5
+
+[[field]]
+id = "shield"
+label = "Щит"
+type = "bool"
+default = false
+
+[[field]]
+id = "hp_max"
+label = "Здоровье, макс."
+type = "number"
+formula = "10 + body * 2"
+
+[[field]]
+id = "hp"
+label = "Здоровье"
+type = "number"
+default = 14
+min = 0
+
+[[field]]
+id = "defense"
+label = "Защита"
+type = "number"
+formula = "10 + agility + (if shield then 2 else 0)"
+
+[[action]]
+id = "check_body"
+label = "Проверка Тела"
+hint = "Бросок d6 по числу Тела; 5 и 6 — успехи"
+
+[[action]]
+id = "check_agility"
+label = "Проверка Ловкости"
+
+[[action]]
+id = "check_mind"
+label = "Проверка Разума"
+
+[[action]]
+id = "attack"
+label = "Удар"
+hint = "d20 + Ловкость, урон d6 + Тело"
+
+[[action]]
+id = "rest"
+label = "Отдых"
+hint = "Здоровье до максимума"
+
+[[section]]
+title = "Персонаж"
+columns = 1
+fields = ["name"]
+
+[[section]]
+title = "Характеристики"
+columns = 3
+fields = ["body", "agility", "mind"]
+actions = ["check_body", "check_agility", "check_mind"]
+
+[[section]]
+title = "Бой"
+columns = 2
+fields = ["hp", "hp_max", "defense", "shield"]
+actions = ["attack", "rest"]
