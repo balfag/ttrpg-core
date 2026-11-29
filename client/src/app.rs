@@ -1,4 +1,4 @@
-//! Application shell: top bar, main panel and screen routing.
+//! Application shell: top bar with window controls, main panel and screen routing.
 
 use std::path::PathBuf;
 
@@ -7,12 +7,16 @@ use eframe::egui::{
     self, Align2, CornerRadius, Frame, Margin, Rect, Stroke, StrokeKind, pos2, vec2,
 };
 
+use crate::backend::{Backend, Request, Update};
 use crate::i18n::{Key, Lang, tr};
 use crate::paths::DataDirs;
 use crate::settings::Settings;
 use crate::theme::{self, color, size};
-use crate::ui::screens::{self, CampaignSummary, CampaignsAction, GameView};
-use crate::ui::widgets;
+use crate::ui::screens::{
+    self, CampaignSummary, CampaignsAction, CampaignsState, DialogAction, GameView,
+    NewCampaignDialog,
+};
+use crate::ui::{chrome, widgets};
 
 /// Screen shown in the main panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,10 +42,12 @@ impl Screen {
 /// Command-line options. Everything here is a developer aid.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LaunchOptions {
-    /// Fill the screens with sample content to check the layout.
+    /// Sample content instead of the embedded server, to check the layout.
     pub preview: bool,
     /// Screen to open first.
     pub screen: Option<Screen>,
+    /// Open the "new campaign" dialog at start.
+    pub new_campaign: bool,
     /// Save the first frames as a PNG and exit (needs the `screenshot` feature).
     pub screenshot: Option<PathBuf>,
 }
@@ -53,6 +59,7 @@ impl LaunchOptions {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--preview" => opts.preview = true,
+                "--new-campaign" => opts.new_campaign = true,
                 "--screen" => {
                     let Some(name) = args.next() else {
                         bail!("--screen needs a value")
@@ -72,13 +79,30 @@ impl LaunchOptions {
     }
 }
 
+/// Where campaigns come from.
+enum Source {
+    Preview,
+    Server {
+        backend: Backend,
+        state: ServerState,
+    },
+}
+
+enum ServerState {
+    Starting,
+    Failed,
+    Ready,
+}
+
 pub struct App {
     dirs: DataDirs,
     settings: Settings,
     screen: Screen,
+    source: Source,
     campaigns: Vec<CampaignSummary>,
     open_campaign: Option<CampaignSummary>,
     game: GameView,
+    dialog: Option<NewCampaignDialog>,
     screenshot: Option<PathBuf>,
     frames: u32,
 }
@@ -90,10 +114,17 @@ impl App {
             eprintln!("settings: {err:#}; using defaults");
             Settings::default()
         });
-        let campaigns = if opts.preview {
-            preview_campaigns()
+        let (source, campaigns) = if opts.preview {
+            (Source::Preview, preview_campaigns())
         } else {
-            Vec::new()
+            let backend = Backend::start(dirs.clone(), cc.egui_ctx.clone());
+            (
+                Source::Server {
+                    backend,
+                    state: ServerState::Starting,
+                },
+                Vec::new(),
+            )
         };
         let open_campaign = match opts.screen {
             Some(Screen::Game) => campaigns.first().cloned(),
@@ -103,9 +134,11 @@ impl App {
             dirs,
             settings,
             screen: opts.screen.unwrap_or(Screen::Campaigns),
+            source,
             campaigns,
             open_campaign,
             game: GameView::default(),
+            dialog: opts.new_campaign.then(NewCampaignDialog::default),
             screenshot: opts.screenshot,
             frames: 0,
         }
@@ -115,20 +148,57 @@ impl App {
         self.settings.language
     }
 
+    fn apply_updates(&mut self) {
+        let Source::Server { backend, state } = &mut self.source else {
+            return;
+        };
+        for update in backend.poll() {
+            match update {
+                Update::Ready(list) => {
+                    *state = ServerState::Ready;
+                    self.campaigns = list.into_iter().map(summary).collect();
+                }
+                Update::StartFailed(details) => {
+                    eprintln!("server: {details}");
+                    *state = ServerState::Failed;
+                }
+                Update::CampaignCreated(campaign) => {
+                    self.campaigns.push(summary(campaign));
+                    self.dialog = None;
+                }
+                Update::RequestFailed { code } => {
+                    if let Some(dialog) = &mut self.dialog {
+                        dialog.busy = false;
+                        dialog.error = Some(match code.as_str() {
+                            "network" => Key::ErrorNetwork,
+                            "bad_request" => Key::ErrorCampaignName,
+                            _ => Key::ErrorRejected,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang();
         egui::Panel::top("top_bar")
             .exact_size(size::TOP_BAR)
-            .frame(
-                Frame::NONE
-                    .fill(color::BG)
-                    .inner_margin(Margin::symmetric(size::GUTTER as i8, 0)),
-            )
+            .frame(Frame::NONE.fill(color::BG).inner_margin(Margin {
+                left: size::GUTTER as i8,
+                ..Margin::ZERO
+            }))
             .show_separator_line(false)
             .show(ui, |ui| {
                 let bar = ui.max_rect();
+                // Empty parts of the bar move the window; widgets added later win clicks.
+                chrome::drag_area(ui, bar);
+                let buttons = chrome::window_buttons(ui, bar);
+                let content =
+                    Rect::from_min_max(bar.min, pos2(buttons.left() - size::GUTTER, bar.bottom()));
+
                 let logo = ui.painter().text(
-                    pos2(bar.left(), bar.center().y),
+                    pos2(content.left(), content.center().y),
                     Align2::LEFT_CENTER,
                     "TTRPG CORE",
                     theme::logo_font(),
@@ -156,15 +226,10 @@ impl App {
                     let back = tr(lang, Key::GameBack);
                     let width = text_width(ui, back);
                     let rect = Rect::from_min_size(
-                        pos2(bar.right() - width, bar.top()),
-                        vec2(width, bar.height()),
+                        pos2(content.right() - width, content.top()),
+                        vec2(width, content.height()),
                     );
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(rect)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    if widgets::nav_link(&mut child, back, false).clicked() {
+                    if widgets::nav_link(&mut row(ui, rect), back, false).clicked() {
                         self.screen = Screen::Campaigns;
                     }
                     return;
@@ -175,18 +240,14 @@ impl App {
                     (Screen::Systems, tr(lang, Key::NavSystems)),
                     (Screen::Settings, tr(lang, Key::NavSettings)),
                 ];
-                let gap = 12.0;
+                let gap = 16.0;
                 let total: f32 = items.iter().map(|(_, l)| text_width(ui, l)).sum::<f32>()
                     + gap * (items.len() - 1) as f32;
                 let rect = Rect::from_center_size(bar.center(), vec2(total, bar.height()));
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(rect)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                child.spacing_mut().item_spacing.x = gap;
+                let mut nav = row(ui, rect);
+                nav.spacing_mut().item_spacing.x = gap;
                 for (screen, label) in items {
-                    if widgets::nav_link(&mut child, label, self.screen == screen).clicked() {
+                    if widgets::nav_link(&mut nav, label, self.screen == screen).clicked() {
                         self.screen = screen;
                     }
                 }
@@ -211,16 +272,7 @@ impl App {
                 ui.set_min_size(ui.available_size());
                 let rect = ui.max_rect();
                 match self.screen {
-                    Screen::Campaigns => match screens::campaigns(ui, lang, &self.campaigns) {
-                        Some(CampaignsAction::Open(id)) => {
-                            self.open_campaign =
-                                self.campaigns.iter().find(|c| c.id == id).cloned();
-                            self.game = GameView::default();
-                            self.screen = Screen::Game;
-                        }
-                        // Creating campaigns needs the embedded server, wired in the next change.
-                        Some(CampaignsAction::CreateNew) | None => {}
-                    },
+                    Screen::Campaigns => self.campaigns_screen(ui, lang),
                     Screen::Systems => screens::systems(ui, lang),
                     Screen::Settings => {
                         if let Some(language) = screens::settings(ui, lang, &self.dirs.root) {
@@ -246,11 +298,72 @@ impl App {
         });
     }
 
+    fn campaigns_screen(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let log = self.dirs.logs.join("server.log");
+        let state = match &self.source {
+            Source::Preview
+            | Source::Server {
+                state: ServerState::Ready,
+                ..
+            } => CampaignsState::Ready(&self.campaigns),
+            Source::Server {
+                state: ServerState::Starting,
+                ..
+            } => CampaignsState::Starting,
+            Source::Server {
+                state: ServerState::Failed,
+                ..
+            } => CampaignsState::Failed { log: &log },
+        };
+        match screens::campaigns(ui, lang, state) {
+            Some(CampaignsAction::Open(id)) => {
+                self.open_campaign = self.campaigns.iter().find(|c| c.id == id).cloned();
+                self.game = GameView::default();
+                self.screen = Screen::Game;
+            }
+            Some(CampaignsAction::CreateNew) => {
+                self.dialog = Some(NewCampaignDialog::default());
+            }
+            None => {}
+        }
+    }
+
+    fn dialog(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        match screens::new_campaign_dialog(ctx, lang, dialog) {
+            Some(DialogAction::Close) => self.dialog = None,
+            Some(DialogAction::Submit(name)) => match &self.source {
+                Source::Server { backend, .. } => {
+                    dialog.busy = true;
+                    backend.send(Request::CreateCampaign(name));
+                }
+                Source::Preview => {
+                    let id = format!("preview-{}", self.campaigns.len());
+                    self.campaigns.push(CampaignSummary { id, name });
+                    self.dialog = None;
+                }
+            },
+            None => {}
+        }
+    }
+
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.screenshot.clone() else {
             return;
         };
-        self.frames += 1;
+        let starting = matches!(
+            self.source,
+            Source::Server {
+                state: ServerState::Starting,
+                ..
+            }
+        );
+        if !starting {
+            self.frames += 1;
+        }
         // A few frames let fonts and layout settle before the capture.
         if self.frames == 5 {
             let ctx_for_close = ctx.clone();
@@ -265,18 +378,37 @@ impl App {
             ));
         }
         if self.frames <= 5 {
-            ctx.request_repaint();
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.apply_updates();
         self.top_bar(ui);
         self.main_panel(ui);
-        let ctx = ui.ctx().clone();
+        self.dialog(&ctx);
+        chrome::handle_resize(&ctx);
         self.handle_screenshot(&ctx);
     }
+}
+
+fn summary(campaign: crate::api::Campaign) -> CampaignSummary {
+    CampaignSummary {
+        id: campaign.id,
+        name: campaign.name,
+    }
+}
+
+/// Left-to-right child UI filling `rect`, centred vertically.
+fn row(ui: &mut egui::Ui, rect: Rect) -> egui::Ui {
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    )
 }
 
 fn text_width(ui: &egui::Ui, text: &str) -> f32 {
@@ -338,11 +470,12 @@ mod tests {
             "--preview",
             "--screen",
             "game",
+            "--new-campaign",
             "--screenshot",
             "a.png",
         ]))
         .unwrap();
-        assert!(opts.preview);
+        assert!(opts.preview && opts.new_campaign);
         assert_eq!(opts.screen, Some(Screen::Game));
         assert_eq!(opts.screenshot, Some(PathBuf::from("a.png")));
     }

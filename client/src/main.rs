@@ -3,9 +3,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod api;
 mod app;
+mod backend;
 mod i18n;
 mod paths;
+mod server;
 mod settings;
 mod theme;
 mod ui;
@@ -35,6 +38,8 @@ fn main() -> Result<()> {
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TTRPG CORE")
+            // The top bar draws its own window controls (see ui::chrome).
+            .with_decorations(false)
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 640.0]),
         ..Default::default()
