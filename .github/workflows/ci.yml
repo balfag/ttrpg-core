@@ -105,6 +105,32 @@ jobs:
           path: web/test-results
           retention-days: 7
 
+  client:
+    name: Client (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v7
+      # build.rs compiles the Go server that the client embeds.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # rust-toolchain.toml in client/ selects the toolchain and components.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test --all-features
+      - run: cargo build --release
+
   docs:
     name: Docs links
     runs-on: ubuntu-latest

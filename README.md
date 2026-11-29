@@ -38,6 +38,8 @@
 Нужны Go 1.26+, Rust (stable), Node.js 22.12+ и pnpm 10 (последние два — пока жив браузерный клиент `web/`).
 
 ```powershell
+cd client; cargo run; cd ..             # клиент на Rust (тулчейн из client/rust-toolchain.toml)
+cd client; cargo run -- --preview --screen game; cd ..   # с примерными данными
 go run ./cmd/ttrpg-core-server -dev       # сервер на http://localhost:7777
 pnpm -C web install; pnpm -C web dev      # браузерный клиент на http://localhost:5173
 ```

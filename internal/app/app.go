@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/coder/websocket"
@@ -179,46 +181,79 @@ func (a *App) purgeTrashLoop(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// announce issues a setup token (no GM account yet) or a one-time GM token,
-// prints the link to a.out and opens it in the browser if a.cfg.OpenBrowser.
-// The link carries a secret, so it goes to stdout only, never to the logger.
+// announce issues a setup token (no GM account yet) or a one-time GM token.
+// In host mode it writes one JSON line for the client that started the
+// process; otherwise it prints a sign-in link and may open the browser.
+// The token is a secret, so it goes to stdout only, never to the logger.
 func (a *App) announce(ctx context.Context, ln net.Listener) {
 	tcp, ok := ln.Addr().(*net.TCPAddr)
 	if !ok {
 		a.logger.Error("issue sign-in link", "err", fmt.Errorf("unexpected listener address %T", ln.Addr()))
 		return
 	}
-	base := fmt.Sprintf("http://localhost:%d", tcp.Port)
 
 	exists, err := a.auth.GMExists(ctx)
 	if err != nil {
 		a.logger.Error("issue sign-in link", "err", err)
 		return
 	}
-
-	var url string
-	if !exists {
-		token, err := a.auth.IssueSetupToken()
-		if err != nil {
-			a.logger.Error("issue sign-in link", "err", err)
-			return
-		}
-		url = base + "/setup?t=" + token
-		_, _ = fmt.Fprintf(a.out, "First run: create the GM account at %s\n", url)
+	var token string
+	if exists {
+		token, err = a.auth.IssueGMToken()
 	} else {
-		token, err := a.auth.IssueGMToken()
-		if err != nil {
-			a.logger.Error("issue sign-in link", "err", err)
-			return
-		}
-		url = base + "/?gm=" + token
-		_, _ = fmt.Fprintf(a.out, "Sign in as GM on this computer (link valid 10 minutes): %s\n", url)
+		token, err = a.auth.IssueSetupToken()
+	}
+	if err != nil {
+		a.logger.Error("issue sign-in link", "err", err)
+		return
 	}
 
+	if a.cfg.Host {
+		a.announceHost(tcp, exists, token)
+		return
+	}
+
+	base := fmt.Sprintf("http://localhost:%d", tcp.Port)
+	var url string
+	if exists {
+		url = base + "/?gm=" + token
+		_, _ = fmt.Fprintln(a.out, "Sign in as GM on this computer (link valid 10 minutes): "+url)
+	} else {
+		url = base + "/setup?t=" + token
+		_, _ = fmt.Fprintln(a.out, "First run: create the GM account at "+url)
+	}
 	if a.cfg.OpenBrowser {
 		if err := a.openBrowser(url); err != nil {
 			// The URL holds a token, so it is not logged.
 			a.logger.Warn("open browser", "err", err)
 		}
 	}
+}
+
+// HostReady is the line a host-mode server writes to stdout once it serves.
+// Exactly one of SetupToken (no GM account yet) and GMToken is set.
+type HostReady struct {
+	Event      string `json:"event"` // always "ready"
+	BaseURL    string `json:"baseUrl"`
+	SetupToken string `json:"setupToken,omitempty"`
+	GMToken    string `json:"gmToken,omitempty"`
+}
+
+func (a *App) announceHost(tcp *net.TCPAddr, gmExists bool, token string) {
+	host := "127.0.0.1"
+	if !tcp.IP.IsUnspecified() {
+		host = tcp.IP.String()
+	}
+	ready := HostReady{Event: "ready", BaseURL: "http://" + net.JoinHostPort(host, strconv.Itoa(tcp.Port))}
+	if gmExists {
+		ready.GMToken = token
+	} else {
+		ready.SetupToken = token
+	}
+	line, err := json.Marshal(ready)
+	if err != nil {
+		a.logger.Error("encode ready line", "err", err)
+		return
+	}
+	_, _ = fmt.Fprintln(a.out, string(line))
 }
