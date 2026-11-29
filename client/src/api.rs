@@ -35,6 +35,65 @@ pub struct Campaign {
     pub id: String,
     pub name: String,
     pub created_at: i64,
+    /// Game system package of the campaign.
+    #[serde(default)]
+    pub system_id: Option<String>,
+}
+
+/// A character of a campaign; `values` are field values by field id.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Character {
+    pub id: String,
+    pub system_id: String,
+    pub name: String,
+    pub values: crate::system::engine::Values,
+}
+
+/// The outcome of a sheet action for the campaign chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAction {
+    pub system_id: String,
+    pub action_id: String,
+    pub label: String,
+    pub character: String,
+    pub lines: Vec<String>,
+    pub rolls: Vec<crate::system::dice::Roll>,
+}
+
+/// A chat message as far as the client shows it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub roll: Option<ChatRoll>,
+    #[serde(default)]
+    pub action: Option<ChatAction>,
+    #[serde(default)]
+    pub handout: Option<ChatHandout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ChatRoll {
+    pub formula: String,
+    pub label: String,
+    #[serde(default)]
+    pub result: Option<RollResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RollResult {
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ChatHandout {
+    pub title: String,
 }
 
 pub struct Api {
@@ -109,6 +168,101 @@ impl Api {
             .send_json(Body { name })
             .context("POST /api/campaigns")?;
         read_json(resp)
+    }
+
+    /// Chooses the campaign's game system.
+    pub fn set_campaign_system(&self, campaign_id: &str, system_id: &str) -> Result<Campaign> {
+        let body = serde_json::json!({ "systemId": system_id });
+        self.send(
+            "PUT",
+            &format!("/api/campaigns/{campaign_id}/system"),
+            Some(&body),
+        )
+    }
+
+    pub fn characters(&self, campaign_id: &str) -> Result<Vec<Character>> {
+        self.send::<Vec<Character>>(
+            "GET",
+            &format!("/api/campaigns/{campaign_id}/characters"),
+            None,
+        )
+    }
+
+    pub fn create_character(
+        &self,
+        campaign_id: &str,
+        system_id: &str,
+        name: &str,
+        values: &crate::system::engine::Values,
+    ) -> Result<Character> {
+        let body = serde_json::json!({ "systemId": system_id, "name": name, "values": values });
+        self.send(
+            "POST",
+            &format!("/api/campaigns/{campaign_id}/characters"),
+            Some(&body),
+        )
+    }
+
+    pub fn update_character(
+        &self,
+        id: &str,
+        name: &str,
+        values: &crate::system::engine::Values,
+    ) -> Result<Character> {
+        let body = serde_json::json!({ "name": name, "values": values });
+        self.send("PUT", &format!("/api/characters/{id}"), Some(&body))
+    }
+
+    pub fn delete_character(&self, id: &str) -> Result<()> {
+        let resp = self
+            .with_cookie(
+                self.agent
+                    .delete(format!("{}/api/characters/{id}", self.base)),
+            )
+            .call()
+            .context("DELETE /api/characters/{id}")?;
+        check_status(resp).map(|_| ())
+    }
+
+    pub fn post_action(&self, campaign_id: &str, action: &ChatAction) -> Result<ChatMessage> {
+        let body = serde_json::to_value(action)?;
+        self.send(
+            "POST",
+            &format!("/api/campaigns/{campaign_id}/actions"),
+            Some(&body),
+        )
+    }
+
+    pub fn chat(&self, campaign_id: &str) -> Result<Vec<ChatMessage>> {
+        self.send::<Vec<ChatMessage>>(
+            "GET",
+            &format!("/api/campaigns/{campaign_id}/chat?limit=100"),
+            None,
+        )
+    }
+
+    fn send<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<T> {
+        let url = format!("{}{path}", self.base);
+        let resp = match (method, body) {
+            ("GET", _) => self.with_cookie(self.agent.get(&url)).call(),
+            ("POST", Some(b)) => self.with_cookie(self.agent.post(&url)).send_json(b),
+            ("PUT", Some(b)) => self.with_cookie(self.agent.put(&url)).send_json(b),
+            _ => anyhow::bail!("unsupported request {method} {path}"),
+        }
+        .with_context(|| format!("{method} {path}"))?;
+        read_json(resp)
+    }
+
+    fn with_cookie<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        match &self.cookie {
+            Some(cookie) => req.header("Cookie", cookie),
+            None => req,
+        }
     }
 
     fn sign_in(&mut self, path: &str, body: &impl Serialize) -> Result<()> {

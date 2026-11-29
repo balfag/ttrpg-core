@@ -4,15 +4,17 @@
 //! an AI agent over MCP show up at once.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 
 use crate::i18n::{Key, Lang, tr};
 use crate::system::dice::RandomDice;
-use crate::system::engine::{self, Engine, Outcome, TestResult, Values};
-use crate::system::package::{self, FieldType, Package, Problem, Value};
+use crate::system::engine::{self, Engine, TestResult, Values};
+use crate::system::package::{self, Package, Problem};
 use crate::theme::{color, family};
+use crate::ui::sheet::{self, caption};
 use crate::ui::widgets;
 
 const RESCAN: Duration = Duration::from_secs(1);
@@ -29,6 +31,8 @@ pub struct Entry {
     pub engine: Option<Engine>,
     pub problems: Vec<Problem>,
     pub tests: Vec<TestResult>,
+    /// Tests still running on a worker thread; they can take seconds.
+    running: Option<Receiver<Vec<TestResult>>>,
     stamp: Option<SystemTime>,
 }
 
@@ -48,10 +52,7 @@ impl Entry {
                     m.description.clone(),
                 );
                 let (engine, problems) = engine::check(package);
-                let tests = match (&engine, problems.is_empty()) {
-                    (Some(e), true) => e.run_tests(),
-                    _ => Vec::new(),
-                };
+                let running = (engine.is_some() && problems.is_empty()).then(|| run_tests(dir));
                 Self {
                     dir: dir.to_owned(),
                     title,
@@ -59,7 +60,8 @@ impl Entry {
                     description,
                     engine,
                     problems,
-                    tests,
+                    tests: Vec::new(),
+                    running,
                     stamp,
                 }
             }
@@ -71,18 +73,55 @@ impl Entry {
                 engine: None,
                 problems: vec![problem],
                 tests: Vec::new(),
+                running: None,
                 stamp,
             },
         }
     }
 
-    fn usable(&self) -> bool {
+    /// Takes the test results once the worker is done.
+    fn poll_tests(&mut self) {
+        let Some(rx) = &self.running else { return };
+        match rx.try_recv() {
+            Ok(tests) => {
+                self.tests = tests;
+                self.running = None;
+            }
+            Err(TryRecvError::Disconnected) => self.running = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    /// The package id; it matches the folder name.
+    pub fn id(&self) -> Option<&str> {
+        self.engine
+            .as_ref()
+            .map(|e| e.package().manifest.id.as_str())
+    }
+
+    pub fn usable(&self) -> bool {
         self.engine.is_some() && self.problems.is_empty()
     }
 
     fn failed_tests(&self) -> usize {
         self.tests.iter().filter(|t| t.error.is_some()).count()
     }
+}
+
+/// Runs the package tests on a worker thread with an engine of its own:
+/// a Lua state cannot leave the thread that made it.
+fn run_tests(dir: &Path) -> Receiver<Vec<TestResult>> {
+    let (tx, rx) = mpsc::channel();
+    let dir = dir.to_owned();
+    std::thread::spawn(move || {
+        let tests = Package::load(&dir)
+            .map_err(|p| vec![p])
+            .and_then(Engine::new)
+            .map(|e| e.run_tests())
+            .unwrap_or_default();
+        let _ = tx.send(tests);
+    });
+    rx
 }
 
 /// A line group in the log.
@@ -119,6 +158,9 @@ impl SystemsView {
 
     /// Re-reads packages that appeared, vanished or changed on disk.
     pub fn refresh(&mut self) {
+        for entry in &mut self.entries {
+            entry.poll_tests();
+        }
         if self.last_scan.is_some_and(|t| t.elapsed() < RESCAN) {
             return;
         }
@@ -143,6 +185,28 @@ impl SystemsView {
         self.selected = new_index;
     }
 
+    /// Whether test results are still on their way.
+    pub fn testing(&self) -> bool {
+        self.entries.iter().any(|e| e.running.is_some())
+    }
+
+    /// The usable package with this id.
+    pub fn engine(&self, id: &str) -> Option<&Engine> {
+        self.entries
+            .iter()
+            .find(|e| e.usable() && e.id() == Some(id))
+            .and_then(|e| e.engine.as_ref())
+    }
+
+    /// Usable packages as `(id, name)`, for choosing a campaign's system.
+    pub fn choices(&self) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .filter(|e| e.usable())
+            .filter_map(|e| Some((e.id()?.to_owned(), e.title.clone())))
+            .collect()
+    }
+
     fn select(&mut self, index: usize) {
         if index != self.selected {
             self.selected = index;
@@ -161,7 +225,7 @@ impl SystemsView {
         };
         let entry = match engine.run(id, &self.values, &mut RandomDice) {
             Ok(outcome) => {
-                let lines = describe(&outcome);
+                let lines = sheet::describe(&outcome);
                 for (k, v) in outcome.changes {
                     self.values.insert(k, v);
                 }
@@ -184,31 +248,6 @@ impl SystemsView {
     }
 }
 
-/// Lines for the log: what the action said, then the dice.
-fn describe(outcome: &Outcome) -> Vec<String> {
-    let mut lines = outcome.say.clone();
-    for roll in &outcome.rolls {
-        let dice: Vec<String> = roll
-            .dice
-            .iter()
-            .map(|d| {
-                if d.kept {
-                    d.value.to_string()
-                } else {
-                    format!("({})", d.value)
-                }
-            })
-            .collect();
-        lines.push(format!(
-            "🎲 {} = {}  [{}]",
-            roll.expr,
-            roll.total,
-            dice.join(", ")
-        ));
-    }
-    lines
-}
-
 /// Latest modification time of any file in the package folder.
 fn newest_change(dir: &Path) -> Option<SystemTime> {
     let mut newest = None;
@@ -228,7 +267,11 @@ fn newest_change(dir: &Path) -> Option<SystemTime> {
 
 pub fn show(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
     view.refresh();
-    ui.ctx().request_repaint_after(RESCAN);
+    ui.ctx().request_repaint_after(if view.testing() {
+        Duration::from_millis(100)
+    } else {
+        RESCAN
+    });
     if view.entries.is_empty() {
         widgets::empty_state(ui, ui.max_rect(), tr(lang, Key::SystemsEmpty));
         return;
@@ -248,17 +291,10 @@ pub fn show(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
     system_list(&mut list_ui, lang, view);
 
     let mut sheet_ui = ui.new_child(egui::UiBuilder::new().max_rect(sheet_rect));
-    sheet(&mut sheet_ui, lang, view);
+    sheet_column(&mut sheet_ui, lang, view);
 
     let mut log_ui = ui.new_child(egui::UiBuilder::new().max_rect(log_rect));
     log(&mut log_ui, lang, view);
-}
-
-fn caption(text: &str) -> RichText {
-    RichText::new(text.to_uppercase())
-        .size(11.0)
-        .color(color::TEXT_MUTED)
-        .family(egui::FontFamily::Name(family::MEDIUM.into()))
 }
 
 fn system_list(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
@@ -353,7 +389,7 @@ fn system_list(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
     });
 }
 
-fn sheet(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
+fn sheet_column(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
     let Some(entry) = view.entries.get(view.selected) else {
         return;
     };
@@ -398,7 +434,7 @@ fn sheet(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
             ui.add_space(8.0);
 
             if !entry.problems.is_empty() {
-                problems(ui, lang, &entry.problems);
+                sheet::problems(ui, lang, &entry.problems);
                 return;
             }
             for t in entry.tests.iter().filter(|t| t.error.is_some()) {
@@ -414,57 +450,8 @@ fn sheet(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
                 );
             }
             let Some(engine) = &entry.engine else { return };
-            let computed = engine.evaluate(&view.values);
-            let sheet_values = match &computed {
-                Ok(v) => v.clone(),
-                Err(p) => {
-                    problems(ui, lang, p);
-                    return;
-                }
-            };
-            let package = engine.package();
-            for section in package.sheet_sections() {
-                section_card(ui, &section.title, |ui| {
-                    let columns = usize::from(section.columns.max(1));
-                    egui::Grid::new(("section", &section.title))
-                        .num_columns(columns)
-                        .spacing(vec2(16.0, 12.0))
-                        .min_col_width(
-                            (ui.available_width() - 16.0 * (columns as f32 - 1.0)) / columns as f32,
-                        )
-                        .show(ui, |ui| {
-                            for (i, id) in section.fields.iter().enumerate() {
-                                if let Some(field) = package.field(id) {
-                                    field_cell(ui, field, &sheet_values, &mut view.values);
-                                }
-                                if (i + 1) % columns == 0 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                    if !section.actions.is_empty() {
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for id in &section.actions {
-                                let Some(a) = package.manifest.actions.iter().find(|a| &a.id == id)
-                                else {
-                                    continue;
-                                };
-                                let mut button = ui.add(egui::Button::new(
-                                    RichText::new(&a.label).color(color::TEXT),
-                                ));
-                                if !a.hint.is_empty() {
-                                    button = button.on_hover_text(&a.hint);
-                                }
-                                if button.clicked() {
-                                    action = Some((a.id.clone(), a.label.clone()));
-                                }
-                            }
-                        });
-                    }
-                });
-                ui.add_space(10.0);
-            }
+            let event = sheet::sections(ui, lang, engine, &mut view.values, "systems");
+            action = event.action;
         });
     if reset {
         view.values.clear();
@@ -472,80 +459,6 @@ fn sheet(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
     if let Some((id, label)) = action {
         view.run_action(&id, &label);
     }
-}
-
-fn problems(ui: &mut Ui, lang: Lang, list: &[Problem]) {
-    section_card(ui, tr(lang, Key::SystemsProblems), |ui| {
-        for p in list {
-            ui.label(RichText::new(p.to_string()).color(color::DANGER));
-        }
-    });
-}
-
-fn section_card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    Frame::NONE
-        .fill(color::CARD)
-        .stroke(Stroke::new(1.0, color::BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(caption(title));
-            ui.add_space(2.0);
-            add(ui);
-        });
-}
-
-fn field_cell(ui: &mut Ui, field: &package::Field, sheet: &Values, inputs: &mut Values) {
-    ui.vertical(|ui| {
-        let label = ui.label(RichText::new(&field.label).small().color(color::TEXT_MUTED));
-        if !field.hint.is_empty() {
-            label.on_hover_text(&field.hint);
-        }
-        let current = sheet
-            .get(&field.id)
-            .cloned()
-            .unwrap_or_else(|| field.kind.zero());
-        if field.is_computed() {
-            ui.label(
-                RichText::new(current.display())
-                    .size(18.0)
-                    .color(color::TEXT)
-                    .family(egui::FontFamily::Name(family::MEDIUM.into())),
-            )
-            .on_hover_text(field.formula.as_deref().unwrap_or_default());
-            return;
-        }
-        match (field.kind, current) {
-            (FieldType::Number, Value::Number(mut n)) => {
-                let mut drag = egui::DragValue::new(&mut n).speed(0.1).fixed_decimals(0);
-                if let Some(min) = field.min {
-                    drag = drag.range(min..=field.max.unwrap_or(f64::INFINITY));
-                } else if let Some(max) = field.max {
-                    drag = drag.range(f64::NEG_INFINITY..=max);
-                }
-                if ui.add_sized([96.0, 28.0], drag).changed() {
-                    inputs.insert(field.id.clone(), Value::Number(n.round()));
-                }
-            }
-            (FieldType::Text, Value::Text(mut t)) => {
-                let edit = egui::TextEdit::singleline(&mut t)
-                    .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(8, 6));
-                if ui.add(edit).changed() {
-                    inputs.insert(field.id.clone(), Value::Text(t));
-                }
-            }
-            (FieldType::Bool, Value::Bool(mut b)) => {
-                if ui.checkbox(&mut b, "").changed() {
-                    inputs.insert(field.id.clone(), Value::Bool(b));
-                }
-            }
-            (_, other) => {
-                ui.label(other.display());
-            }
-        }
-    });
 }
 
 fn log(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
@@ -577,20 +490,7 @@ fn log(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
                                 .family(egui::FontFamily::Name(family::MEDIUM.into())),
                         );
                         for line in &entry.lines {
-                            let c = if entry.error {
-                                color::DANGER
-                            } else if line.starts_with('🎲') {
-                                color::TEXT_MUTED
-                            } else {
-                                color::TEXT
-                            };
-                            let text = RichText::new(line).color(c);
-                            let text = if line.starts_with('🎲') {
-                                text.small()
-                            } else {
-                                text
-                            };
-                            ui.add(egui::Label::new(text).wrap());
+                            sheet::log_line(ui, line, entry.error);
                         }
                         ui.add_space(6.0);
                     }
@@ -601,6 +501,7 @@ fn log(ui: &mut Ui, lang: Lang, view: &mut SystemsView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::package::Value;
     use crate::system::template;
 
     #[test]
@@ -612,6 +513,10 @@ mod tests {
 
         let mut view = SystemsView::new(root.clone());
         view.refresh();
+        while view.testing() {
+            std::thread::sleep(Duration::from_millis(10));
+            view.refresh();
+        }
         assert_eq!(view.entries.len(), 1);
         assert!(view.entries[0].usable());
         assert_eq!(view.entries[0].failed_tests(), 0);

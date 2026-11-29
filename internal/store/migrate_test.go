@@ -320,3 +320,69 @@ func TestApplyMigrationsRenamed(t *testing.T) {
 		t.Fatalf("err = %v, want \"was applied as\"", err)
 	}
 }
+
+func TestMigration11KeepsChatAssets(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	if _, err := db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := loadMigrations(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) < 11 || ms[10].name != "0011_characters.sql" {
+		t.Fatalf("migration 11 = %+v", ms)
+	}
+	if err := applyMigrations(ctx, db, ms[:10]); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO campaign (id, name, created_at) VALUES ('c1', 'n', 1)`,
+		`INSERT INTO asset (id, campaign_id, sha256, mime, size, width, height, original_name, kind, created_at)
+		 VALUES ('a1', 'c1', '` + strings.Repeat("0", 64) + `', 'image/png', 1, 1, 1, 'x.png', 'handout', 1)`,
+		`INSERT INTO chat_message (id, campaign_id, kind, visibility, recipients, payload, created_at)
+		 VALUES ('m1', 'c1', 'handout', 'public', '[]', '{}', 1)`,
+		`INSERT INTO chat_message_asset (message_id, asset_id) VALUES ('m1', 'a1')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+
+	if err := applyMigrations(ctx, db, ms); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM chat_message_asset WHERE message_id = 'm1' AND asset_id = 'a1'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("handout assets = %d, %v; want 1", n, err)
+	}
+	if tableExists(t, db, "chat_message_asset_keep") || tableExists(t, db, "chat_message_new") {
+		t.Error("temporary tables must be gone")
+	}
+	rows, err := db.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows.Next() {
+		t.Error("foreign_key_check must be empty")
+	}
+	_ = rows.Close()
+
+	insert := `INSERT INTO chat_message (id, campaign_id, kind, visibility, recipients, payload, created_at)
+		 VALUES (?, 'c1', 'action', ?, '[]', '{}', 2)`
+	if _, err := db.Exec(insert, "act-public", "public"); err != nil {
+		t.Errorf("public action: %v", err)
+	}
+	if _, err := db.Exec(insert, "act-gm", "gm"); err == nil {
+		t.Error("an action must be public")
+	}
+	if _, err := db.Exec(`INSERT INTO character (id, campaign_id, system_id, name, field_values, created_at, updated_at)
+		VALUES ('ch', 'c1', 'example', 'Ия', '[1]', 1, 1)`); err == nil {
+		t.Error("character values must be an object")
+	}
+}

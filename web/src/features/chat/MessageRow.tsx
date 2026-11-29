@@ -27,6 +27,33 @@ export function MessageRow({ message, players }: MessageRowProps) {
     return <HandoutRow message={message} players={players} time={time} />
   }
 
+  if (message.kind === 'action' && message.action !== undefined) {
+    const action = message.action
+    return (
+      <li className="msg" title={time}>
+        <div className="msg__head">
+          <span
+            className="msg__author"
+            style={author === undefined ? undefined : { color: readableColor(author.color) }}
+          >
+            {action.character !== '' ? action.character : (author?.displayName ?? '')}
+          </span>
+          <span className="msg__meta">{action.label}</span>
+        </div>
+        {action.lines.map((line, i) => (
+          <p key={i} className="msg__text">
+            {line}
+          </p>
+        ))}
+        {action.rolls.map((roll, i) => (
+          <p key={'r' + String(i)} className="msg__meta">
+            {roll.expr} = {roll.total}
+          </p>
+        ))}
+      </li>
+    )
+  }
+
   const isPrivate = message.visibility === 'private'
   const names = (message.to ?? [])
     .map((id) => players.find((p) => p.id === id)?.displayName ?? '')

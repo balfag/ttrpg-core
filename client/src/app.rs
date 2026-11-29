@@ -7,6 +7,7 @@ use eframe::egui::{
     self, Align2, CornerRadius, Frame, Margin, Rect, Stroke, StrokeKind, pos2, vec2,
 };
 
+use crate::api::{Character, ChatAction, ChatMessage};
 use crate::backend::{Backend, Request, Update};
 use crate::i18n::{Key, Lang, tr};
 use crate::paths::DataDirs;
@@ -17,6 +18,7 @@ use crate::ui::screens::{
     NewCampaignDialog,
 };
 use crate::ui::systems::SystemsView;
+use crate::ui::table::{self, Table, TableAction};
 use crate::ui::{chrome, systems, widgets};
 
 /// Screen shown in the main panel.
@@ -103,6 +105,8 @@ pub struct App {
     campaigns: Vec<CampaignSummary>,
     open_campaign: Option<CampaignSummary>,
     game: GameView,
+    /// Characters and chat of the open campaign.
+    table: Option<Table>,
     dialog: Option<NewCampaignDialog>,
     systems: SystemsView,
     screenshot: Option<PathBuf>,
@@ -132,7 +136,12 @@ impl App {
             Some(Screen::Game) => campaigns.first().cloned(),
             _ => None,
         };
+        let table = match (&source, &open_campaign) {
+            (Source::Preview, Some(c)) => Some(preview_table(c)),
+            _ => None,
+        };
         Self {
+            table,
             settings,
             screen: opts.screen.unwrap_or(Screen::Campaigns),
             source,
@@ -152,6 +161,7 @@ impl App {
     }
 
     fn apply_updates(&mut self) {
+        let lang = self.lang();
         let Source::Server { backend, state } = &mut self.source else {
             return;
         };
@@ -168,6 +178,53 @@ impl App {
                 Update::CampaignCreated(campaign) => {
                     self.campaigns.push(summary(campaign));
                     self.dialog = None;
+                }
+                Update::CampaignOpened {
+                    campaign_id,
+                    characters,
+                    chat,
+                } => {
+                    if let Some(t) = self.table.as_mut().filter(|t| t.campaign_id == campaign_id) {
+                        t.loaded(characters, chat);
+                    }
+                }
+                Update::CampaignChanged(campaign) => {
+                    let s = summary(campaign);
+                    for c in self.campaigns.iter_mut().chain(&mut self.open_campaign) {
+                        if c.id == s.id {
+                            *c = s.clone();
+                        }
+                    }
+                    if let Some(t) = self.table.as_mut().filter(|t| t.campaign_id == s.id) {
+                        t.system_id = s.system_id;
+                        t.notice = None;
+                    }
+                }
+                Update::CharacterSaved(c) => {
+                    if let Some(t) = &mut self.table {
+                        t.saved(c);
+                    }
+                }
+                Update::CharacterDeleted(id) => {
+                    if let Some(t) = &mut self.table {
+                        t.deleted(&id);
+                    }
+                }
+                Update::ChatPosted(m) => {
+                    if let Some(t) = &mut self.table {
+                        t.posted(*m);
+                    }
+                }
+                Update::TableFailed { code } => {
+                    if let Some(t) = &mut self.table {
+                        t.loading = false;
+                        let key = if code == "network" {
+                            Key::ErrorNetwork
+                        } else {
+                            Key::ErrorRejected
+                        };
+                        t.notice = Some(tr(lang, key).to_owned());
+                    }
                 }
                 Update::RequestFailed { code } => {
                     if let Some(dialog) = &mut self.dialog {
@@ -285,7 +342,24 @@ impl App {
                             }
                         }
                     }
-                    Screen::Game if in_game => screens::game(ui, lang, &mut self.game, rect),
+                    Screen::Game if in_game => {
+                        self.systems.refresh();
+                        let free = Rect::from_min_max(
+                            rect.min,
+                            pos2(
+                                rect.right() - table::PANEL_WIDTH - size::GUTTER,
+                                rect.bottom(),
+                            ),
+                        );
+                        screens::game(ui, lang, &mut self.game, rect, free);
+                        let action = self
+                            .table
+                            .as_mut()
+                            .and_then(|t| table::show(ui, lang, t, &self.systems, rect));
+                        if let Some(action) = action {
+                            self.table_action(action);
+                        }
+                    }
                     Screen::Game => self.screen = Screen::Campaigns,
                 }
             });
@@ -320,14 +394,80 @@ impl App {
         };
         match screens::campaigns(ui, lang, state) {
             Some(CampaignsAction::Open(id)) => {
+                self.flush_saves(true);
                 self.open_campaign = self.campaigns.iter().find(|c| c.id == id).cloned();
                 self.game = GameView::default();
                 self.screen = Screen::Game;
+                self.table = self.open_campaign.as_ref().map(|c| match &self.source {
+                    Source::Preview => preview_table(c),
+                    Source::Server { backend, .. } => {
+                        backend.send(Request::OpenCampaign(c.id.clone()));
+                        Table::new(c.id.clone(), c.system_id.clone())
+                    }
+                });
             }
             Some(CampaignsAction::CreateNew) => {
                 self.dialog = Some(NewCampaignDialog::default());
             }
             None => {}
+        }
+    }
+
+    /// Sends what the table panel asked for; the preview applies it at once.
+    fn table_action(&mut self, action: TableAction) {
+        let Some(table) = &mut self.table else { return };
+        let campaign_id = table.campaign_id.clone();
+        match &self.source {
+            Source::Server { backend, .. } => backend.send(match action {
+                TableAction::SetSystem(system_id) => Request::SetSystem {
+                    campaign_id,
+                    system_id,
+                },
+                TableAction::Create { name, values } => Request::CreateCharacter {
+                    campaign_id,
+                    system_id: table.system_id.clone().unwrap_or_default(),
+                    name,
+                    values,
+                },
+                TableAction::Delete(id) => Request::DeleteCharacter(id),
+                TableAction::Post(action) => Request::PostAction {
+                    campaign_id,
+                    action,
+                },
+            }),
+            Source::Preview => match action {
+                TableAction::SetSystem(id) => table.system_id = Some(id),
+                TableAction::Create { name, values } => {
+                    let id = format!("preview-character-{}", table.characters.len());
+                    let system_id = table.system_id.clone().unwrap_or_default();
+                    table.saved(Character {
+                        id,
+                        system_id,
+                        name,
+                        values,
+                    });
+                }
+                TableAction::Delete(id) => table.deleted(&id),
+                TableAction::Post(action) => {
+                    let id = format!("preview-message-{}", table.chat.len());
+                    table.posted(action_message(id, action));
+                }
+            },
+        }
+    }
+
+    /// Saves edited characters once their pause is over, or all of them now.
+    fn flush_saves(&mut self, force: bool) {
+        let Some(table) = &mut self.table else { return };
+        let saves = table.due_saves(force);
+        if let Source::Server { backend, .. } = &self.source {
+            for c in saves {
+                backend.send(Request::SaveCharacter {
+                    id: c.id,
+                    name: c.name,
+                    values: c.values,
+                });
+            }
         }
     }
 
@@ -345,7 +485,11 @@ impl App {
                 }
                 Source::Preview => {
                     let id = format!("preview-{}", self.campaigns.len());
-                    self.campaigns.push(CampaignSummary { id, name });
+                    self.campaigns.push(CampaignSummary {
+                        id,
+                        name,
+                        system_id: None,
+                    });
                     self.dialog = None;
                 }
             },
@@ -392,6 +536,7 @@ impl eframe::App for App {
         self.apply_updates();
         self.top_bar(ui);
         self.main_panel(ui);
+        self.flush_saves(self.screen != Screen::Game);
         self.dialog(&ctx);
         chrome::handle_resize(&ctx);
         self.handle_screenshot(&ctx);
@@ -402,7 +547,82 @@ fn summary(campaign: crate::api::Campaign) -> CampaignSummary {
     CampaignSummary {
         id: campaign.id,
         name: campaign.name,
+        system_id: campaign.system_id,
     }
+}
+
+fn action_message(id: String, action: ChatAction) -> ChatMessage {
+    ChatMessage {
+        id,
+        kind: "action".to_owned(),
+        text: None,
+        roll: None,
+        action: Some(action),
+        handout: None,
+    }
+}
+
+/// A table with sample characters and chat, for checking the layout.
+fn preview_table(campaign: &CampaignSummary) -> Table {
+    use crate::system::dice::{Die, Roll};
+    use crate::system::package::Value;
+    let mut table = Table::new(campaign.id.clone(), campaign.system_id.clone());
+    let Some(system_id) = campaign.system_id.clone() else {
+        table.loaded(Vec::new(), Vec::new());
+        return table;
+    };
+    let character = |id: &str, name: &str, values: &[(&str, Value)]| Character {
+        id: id.to_owned(),
+        system_id: system_id.clone(),
+        name: name.to_owned(),
+        values: values
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect(),
+    };
+    let die = |sides, value| Die {
+        sides,
+        value,
+        kept: true,
+    };
+    let roll = |expr: &str, total, dice| Roll {
+        expr: expr.to_owned(),
+        total,
+        dice,
+    };
+    let chat = vec![action_message(
+        "preview-message-0".to_owned(),
+        ChatAction {
+            system_id: system_id.clone(),
+            action_id: "attack".to_owned(),
+            label: "Удар".to_owned(),
+            character: "Ия".to_owned(),
+            lines: vec!["Ия бьёт: попадание 18, урон 7".to_owned()],
+            rolls: vec![
+                roll("1d20+4", 18, vec![die(20, 14)]),
+                roll("1d6+3", 7, vec![die(6, 4)]),
+            ],
+        },
+    )];
+    let characters = vec![
+        character(
+            "preview-character-0",
+            "Ия",
+            &[
+                ("name", Value::Text("Ия".into())),
+                ("body", Value::Number(3.0)),
+                ("agility", Value::Number(4.0)),
+                ("hp", Value::Number(11.0)),
+            ],
+        ),
+        character(
+            "preview-character-1",
+            "Арн",
+            &[("name", Value::Text("Арн".into()))],
+        ),
+    ];
+    table.loaded(characters, chat);
+    table
 }
 
 /// Left-to-right child UI filling `rect`, centred vertically.
@@ -432,6 +652,7 @@ fn preview_campaigns() -> Vec<CampaignSummary> {
         .map(|(i, name)| CampaignSummary {
             id: format!("preview-{i}"),
             name: (*name).to_owned(),
+            system_id: (i == 0).then(|| "example".to_owned()),
         })
         .collect()
 }

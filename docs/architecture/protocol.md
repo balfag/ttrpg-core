@@ -594,6 +594,24 @@
 - Частота: не больше 2 `handout.show` в секунду на соединение; сверх — `error` `rate_limited` на каждую лишнюю команду.
 - Ошибки: не мастер — `forbidden`; нет игры — `conflict`; содержимое, `title` или `to` вне правил — `bad_request`.
 
+## Персонажи и действия (M13)
+
+Правила системы исполняет клиент мастера (пакет на Luau, [authoring.md](../systems/authoring.md)); сервер хранит персонажей и итоги действий. Все запросы — только мастер (`403 forbidden` иначе), тела — JSON до 80 КиБ.
+
+| Запрос | Ответ |
+|---|---|
+| `PUT /api/campaigns/{id}/system` `{ "systemId" }` | `200 Campaign` с `systemId`; `""` — снять систему |
+| `GET /api/campaigns/{id}/characters` | `200 [Character]`, старые первыми |
+| `POST /api/campaigns/{id}/characters` `{ "systemId", "name", "values"? }` | `201 Character` |
+| `PUT /api/characters/{id}` `{ "name", "values" }` | `200 Character`; значения заменяются целиком |
+| `DELETE /api/characters/{id}` | `204` |
+| `POST /api/campaigns/{id}/actions` `ChatAction` | `201 ChatMessage` с `kind: "action"`; если игра кампании идёт — `chat.message` всем её участникам |
+| `GET /api/campaigns/{id}/chat?limit=` | `200 [ChatMessage]` — последние сообщения так, как их видит мастер, старые первыми; `limit` 1–100 |
+
+- `Character`: `{ id, campaignId, systemId, name, values, createdAt, updatedAt }`; ограничения — [data-model.md](data-model.md#character-m13). Нарушение — `400 bad_request`, нет кампании или персонажа — `404 not_found`.
+- `ChatAction`: `{ systemId, actionId, label, character, lines: [string], rolls: [{ expr, total, dice: [{ sides, value, kept }] }] }`; до 100 строк, 50 бросков, 100 костей в броске; кость — от 1 до `sides`. Видимость — всегда `public`.
+- Персонаж ещё не привязан к фишке и не виден игрокам; канал «хост правил» (действия игроков, исполняемые у мастера) — следующий шаг M13.
+
 ## Каталог после M3 (черновик)
 
 | Тип | Направление | Описание |

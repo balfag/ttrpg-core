@@ -62,6 +62,17 @@ pub enum Key {
     SystemsLogEmpty,
     Copy,
     Copied,
+    TableSystem,
+    TableSystemNone,
+    TableSystemMissing,
+    TablePickSystem,
+    TableCharacters,
+    TableCharacterName,
+    TableNoCharacters,
+    TableDelete,
+    TableDeleteConfirm,
+    TableChat,
+    TableChatEmpty,
 }
 
 /// Translated string for `key`.
@@ -126,6 +137,29 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         ),
         Key::Copy => ("Копировать", "Copy"),
         Key::Copied => ("Скопировано", "Copied"),
+        Key::TableSystem => ("Система", "System"),
+        Key::TableSystemNone => ("не выбрана", "not chosen"),
+        Key::TableSystemMissing => (
+            "Нет пакета системы в data/systems:",
+            "No system package in data/systems:",
+        ),
+        Key::TablePickSystem => (
+            "Выберите игровую систему кампании — из её пакета строятся листы персонажей.",
+            "Choose the campaign's game system: character sheets are built from its package.",
+        ),
+        Key::TableCharacters => ("Персонажи", "Characters"),
+        Key::TableCharacterName => ("Имя нового персонажа", "New character's name"),
+        Key::TableNoCharacters => (
+            "Персонажей пока нет. Введите имя и нажмите «Создать».",
+            "No characters yet. Type a name and press Create.",
+        ),
+        Key::TableDelete => ("Удалить", "Delete"),
+        Key::TableDeleteConfirm => ("Точно удалить?", "Delete for good?"),
+        Key::TableChat => ("Чат", "Chat"),
+        Key::TableChatEmpty => (
+            "Результаты действий с листа появятся здесь.",
+            "Results of sheet actions show up here.",
+        ),
     };
     match lang {
         Lang::Ru => ru,

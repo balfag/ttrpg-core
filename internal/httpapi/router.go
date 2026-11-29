@@ -11,6 +11,7 @@ import (
 
 	"github.com/balfag/ttrpg-core/internal/asset"
 	"github.com/balfag/ttrpg-core/internal/auth"
+	"github.com/balfag/ttrpg-core/internal/character"
 	"github.com/balfag/ttrpg-core/internal/chat"
 	"github.com/balfag/ttrpg-core/internal/game"
 	"github.com/balfag/ttrpg-core/internal/vtt"
@@ -35,6 +36,7 @@ type Deps struct {
 	VTT     *vtt.Service
 	Wiki    *wiki.Service
 	Chat    *chat.Service
+	Chars   *character.Service
 	Now     func() time.Time // nil means time.Now; used by the rate limiter
 
 	TLS      bool                     // true when the listener serves HTTPS (TLS == "auto")
@@ -108,6 +110,13 @@ func NewRouter(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/wiki/trash/{id}", a.purgeWikiTrash)
 
 	mux.HandleFunc("GET /api/net/addresses", a.getNetAddresses)
+	mux.HandleFunc("PUT /api/campaigns/{id}/system", a.setCampaignSystem)
+	mux.HandleFunc("GET /api/campaigns/{id}/characters", a.listCharacters)
+	mux.HandleFunc("POST /api/campaigns/{id}/characters", a.createCharacter)
+	mux.HandleFunc("PUT /api/characters/{id}", a.updateCharacter)
+	mux.HandleFunc("DELETE /api/characters/{id}", a.deleteCharacter)
+	mux.HandleFunc("POST /api/campaigns/{id}/actions", a.postAction)
+	mux.HandleFunc("GET /api/campaigns/{id}/chat", a.getChat)
 	mux.HandleFunc("GET /api/campaigns", a.listCampaigns)
 	mux.HandleFunc("POST /api/campaigns", a.createCampaign)
 	mux.HandleFunc("PATCH /api/campaigns/{id}", a.renameCampaign)

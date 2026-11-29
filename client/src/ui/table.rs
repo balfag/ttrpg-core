@@ -1,0 +1,585 @@
+//! The campaign table panel: the campaign's game system, its characters, the
+//! sheet of the selected one and the chat with action results. Field edits
+//! are saved after a short pause; actions run here, on the GM's machine, and
+//! only their outcome goes to the server.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, CornerRadius, Frame, Margin, Rect, RichText, Stroke, Ui, vec2};
+
+use crate::api::{Character, ChatAction, ChatMessage};
+use crate::i18n::{Key, Lang, tr};
+use crate::system::dice::DiceSource;
+use crate::system::engine::{Engine, Values};
+use crate::system::package::{FieldType, Value};
+use crate::theme::{color, family, size};
+use crate::ui::sheet::{self, caption};
+use crate::ui::systems::SystemsView;
+use crate::ui::widgets;
+
+/// Pause after the last edit before a character is saved.
+const SAVE_DELAY: Duration = Duration::from_millis(700);
+pub const PANEL_WIDTH: f32 = 420.0;
+const CHAT_HEIGHT: f32 = 260.0;
+const MAX_CHAT: usize = 200;
+/// The field that names a character, if a package has it.
+const NAME_FIELD: &str = "name";
+const MAX_NAME: usize = 100;
+
+/// What the panel asks the app to send to the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TableAction {
+    SetSystem(String),
+    Create { name: String, values: Values },
+    Delete(String),
+    Post(ChatAction),
+}
+
+/// State of the table of one campaign.
+pub struct Table {
+    pub campaign_id: String,
+    pub system_id: Option<String>,
+    pub characters: Vec<Character>,
+    pub selected: Option<String>,
+    pub chat: Vec<ChatMessage>,
+    pub loading: bool,
+    /// The last error, shown until the next one or a success.
+    pub notice: Option<String>,
+    new_name: String,
+    confirm_delete: bool,
+    dirty: BTreeSet<String>,
+    edited_at: Option<Instant>,
+}
+
+impl Table {
+    pub fn new(campaign_id: String, system_id: Option<String>) -> Self {
+        Self {
+            campaign_id,
+            system_id,
+            characters: Vec::new(),
+            selected: None,
+            chat: Vec::new(),
+            loading: true,
+            notice: None,
+            new_name: String::new(),
+            confirm_delete: false,
+            dirty: BTreeSet::new(),
+            edited_at: None,
+        }
+    }
+
+    pub fn loaded(&mut self, characters: Vec<Character>, chat: Vec<ChatMessage>) {
+        self.characters = characters;
+        self.chat = chat;
+        self.loading = false;
+        self.selected = self.characters.first().map(|c| c.id.clone());
+    }
+
+    /// A character the server stored. Local edits made since win.
+    pub fn saved(&mut self, character: Character) {
+        if self.dirty.contains(&character.id) {
+            return;
+        }
+        self.notice = None;
+        match self.characters.iter_mut().find(|c| c.id == character.id) {
+            Some(c) => *c = character,
+            None => {
+                self.selected = Some(character.id.clone());
+                self.characters.push(character);
+            }
+        }
+    }
+
+    pub fn deleted(&mut self, id: &str) {
+        self.characters.retain(|c| c.id != id);
+        self.dirty.remove(id);
+        if self.selected.as_deref() == Some(id) {
+            self.selected = self.characters.first().map(|c| c.id.clone());
+        }
+    }
+
+    pub fn posted(&mut self, message: ChatMessage) {
+        self.notice = None;
+        self.chat.push(message);
+        if self.chat.len() > MAX_CHAT {
+            self.chat.remove(0);
+        }
+    }
+
+    fn selected_mut(&mut self) -> Option<&mut Character> {
+        let id = self.selected.as_deref()?;
+        self.characters.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Marks the selected character as edited and keeps its name in step
+    /// with the `name` field of the sheet.
+    fn edited(&mut self) {
+        let Some(c) = self.selected_mut() else { return };
+        if let Some(Value::Text(name)) = c.values.get(NAME_FIELD)
+            && let Some(name) = valid_name(name)
+        {
+            c.name = name;
+        }
+        let id = c.id.clone();
+        self.dirty.insert(id);
+        self.edited_at = Some(Instant::now());
+    }
+
+    /// Characters to save now: all edited ones once the pause is over, or at
+    /// once with `force` (leaving the table).
+    pub fn due_saves(&mut self, force: bool) -> Vec<Character> {
+        let due = self
+            .edited_at
+            .is_some_and(|t| force || t.elapsed() >= SAVE_DELAY);
+        if !due {
+            return Vec::new();
+        }
+        self.edited_at = None;
+        let dirty = std::mem::take(&mut self.dirty);
+        self.characters
+            .iter()
+            .filter(|c| dirty.contains(&c.id))
+            .cloned()
+            .collect()
+    }
+
+    /// How long until the next save is due, to wake the UI for it.
+    pub fn save_wait(&self) -> Option<Duration> {
+        self.edited_at
+            .map(|t| SAVE_DELAY.saturating_sub(t.elapsed()))
+    }
+
+    /// Runs an action of the selected character. Changed fields are applied
+    /// and saved; the outcome is returned for the chat.
+    pub fn run(
+        &mut self,
+        engine: &Engine,
+        action_id: &str,
+        label: &str,
+        dice: &mut dyn DiceSource,
+    ) -> Result<ChatAction, String> {
+        let Some(c) = self.selected_mut() else {
+            return Err("no character".to_owned());
+        };
+        let outcome = engine.run(action_id, &c.values, dice)?;
+        let changed = !outcome.changes.is_empty();
+        c.values.extend(outcome.changes);
+        let action = ChatAction {
+            system_id: c.system_id.clone(),
+            action_id: action_id.to_owned(),
+            label: label.to_owned(),
+            character: c.name.clone(),
+            lines: outcome.say,
+            rolls: outcome.rolls,
+        };
+        if changed {
+            self.edited();
+        }
+        Ok(action)
+    }
+}
+
+/// Starting values of a new character: its name goes into the `name` field
+/// when the package has a text field with that id.
+pub fn new_values(engine: Option<&Engine>, name: &str) -> Values {
+    let mut values = Values::new();
+    let has_name = engine
+        .and_then(|e| e.package().field(NAME_FIELD))
+        .is_some_and(|f| f.kind == FieldType::Text && !f.is_computed());
+    if has_name {
+        values.insert(NAME_FIELD.to_owned(), Value::Text(name.to_owned()));
+    }
+    values
+}
+
+fn valid_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty() && name.chars().count() <= MAX_NAME).then(|| name.to_owned())
+}
+
+/// Draws the panel along the right edge of `area`.
+pub fn show(
+    ui: &mut Ui,
+    lang: Lang,
+    table: &mut Table,
+    systems: &SystemsView,
+    area: Rect,
+) -> Option<TableAction> {
+    let rect = Rect::from_min_max(
+        egui::pos2(
+            area.right() - size::GUTTER - PANEL_WIDTH,
+            area.top() + size::GUTTER,
+        ),
+        egui::pos2(area.right() - size::GUTTER, area.bottom() - size::GUTTER),
+    );
+    let mut out = None;
+    let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    Frame::NONE
+        .fill(color::BG)
+        .stroke(Stroke::new(1.0, color::BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(&mut panel, |ui| {
+            ui.set_min_size(ui.available_size());
+            let inner = ui.max_rect();
+            let chat_rect = Rect::from_min_max(
+                egui::pos2(inner.left(), inner.bottom() - CHAT_HEIGHT),
+                inner.max,
+            );
+            let top_rect =
+                Rect::from_min_max(inner.min, egui::pos2(inner.right(), chat_rect.top() - 12.0));
+            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(top_rect));
+            out = characters(&mut top, lang, table, systems);
+            let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
+            chat(&mut chat_ui, lang, &table.chat);
+        });
+    if let Some(wait) = table.save_wait() {
+        ui.ctx().request_repaint_after(wait);
+    }
+    out
+}
+
+fn characters(
+    ui: &mut Ui,
+    lang: Lang,
+    table: &mut Table,
+    systems: &SystemsView,
+) -> Option<TableAction> {
+    let mut out = None;
+
+    // The campaign's system.
+    ui.horizontal(|ui| {
+        ui.label(caption(tr(lang, Key::TableSystem)));
+        let choices = systems.choices();
+        let current = table
+            .system_id
+            .as_deref()
+            .map(|id| {
+                choices
+                    .iter()
+                    .find(|(c, _)| c == id)
+                    .map_or(id.to_owned(), |(_, name)| name.clone())
+            })
+            .unwrap_or_else(|| tr(lang, Key::TableSystemNone).to_owned());
+        egui::ComboBox::from_id_salt("table_system")
+            .selected_text(current)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for (id, name) in &choices {
+                    let selected = table.system_id.as_deref() == Some(id.as_str());
+                    if ui.selectable_label(selected, name).clicked() && !selected {
+                        out = Some(TableAction::SetSystem(id.clone()));
+                    }
+                }
+            });
+    });
+    if let Some(notice) = &table.notice {
+        ui.label(RichText::new(notice).small().color(color::DANGER));
+    }
+    ui.add_space(8.0);
+
+    // The list and a field for a new character.
+    ui.label(caption(tr(lang, Key::TableCharacters)));
+    let mut select = None;
+    ui.horizontal_wrapped(|ui| {
+        for c in &table.characters {
+            let active = table.selected.as_deref() == Some(c.id.as_str());
+            if widgets::bar_toggle(ui, &c.name, active).clicked() {
+                select = Some(c.id.clone());
+            }
+        }
+    });
+    if let Some(id) = select {
+        table.selected = Some(id);
+        table.confirm_delete = false;
+    }
+    let engine = table.system_id.as_deref().and_then(|id| systems.engine(id));
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let can = engine.is_some() && !table.loading;
+        let name = valid_name(&table.new_name);
+        let button = ui.add_enabled(
+            can && name.is_some(),
+            egui::Button::new(tr(lang, Key::Create)),
+        );
+        let edit = egui::TextEdit::singleline(&mut table.new_name)
+            .hint_text(tr(lang, Key::TableCharacterName))
+            .desired_width(ui.available_width())
+            .margin(Margin::symmetric(8, 5));
+        let field = ui.add_enabled(can, edit);
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let Some(name) = name
+            && can
+            && (button.clicked() || enter)
+        {
+            out = Some(TableAction::Create {
+                values: new_values(engine, &name),
+                name,
+            });
+            table.new_name.clear();
+        }
+    });
+    ui.add_space(10.0);
+
+    if table.loading {
+        return out;
+    }
+    if table.system_id.is_none() && table.characters.is_empty() {
+        hint(ui, tr(lang, Key::TablePickSystem));
+        return out;
+    }
+    let Some(character) = table
+        .selected
+        .as_deref()
+        .and_then(|id| table.characters.iter().find(|c| c.id == id))
+    else {
+        hint(ui, tr(lang, Key::TableNoCharacters));
+        return out;
+    };
+    let Some(engine) = systems.engine(&character.system_id) else {
+        hint(
+            ui,
+            &format!(
+                "{} {}",
+                tr(lang, Key::TableSystemMissing),
+                character.system_id
+            ),
+        );
+        return out;
+    };
+
+    // The sheet of the selected character.
+    let id = character.id.clone();
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(&character.name)
+                .size(16.0)
+                .color(color::TEXT)
+                .family(egui::FontFamily::Name(family::MEDIUM.into())),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let key = if table.confirm_delete {
+                Key::TableDeleteConfirm
+            } else {
+                Key::TableDelete
+            };
+            let text = RichText::new(tr(lang, key))
+                .small()
+                .color(if table.confirm_delete {
+                    color::DANGER
+                } else {
+                    color::TEXT_MUTED
+                });
+            if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                if table.confirm_delete {
+                    out = Some(TableAction::Delete(id.clone()));
+                }
+                table.confirm_delete = !table.confirm_delete;
+            }
+        });
+    });
+    ui.add_space(6.0);
+    let mut event = sheet::SheetEvent::default();
+    egui::ScrollArea::vertical()
+        .id_salt("table_sheet")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if let Some(c) = table.selected_mut() {
+                event = sheet::sections(ui, lang, engine, &mut c.values, &id);
+            }
+        });
+    if event.changed {
+        table.edited();
+    }
+    if let Some((action_id, label)) = event.action {
+        match table.run(
+            engine,
+            &action_id,
+            &label,
+            &mut crate::system::dice::RandomDice,
+        ) {
+            Ok(action) => out = Some(TableAction::Post(action)),
+            Err(message) => table.notice = Some(format!("{label}: {message}")),
+        }
+    }
+    out
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).color(color::TEXT_MUTED)).wrap());
+}
+
+fn chat(ui: &mut Ui, lang: Lang, messages: &[ChatMessage]) {
+    Frame::NONE
+        .fill(color::CARD)
+        .stroke(Stroke::new(1.0, color::BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.label(caption(tr(lang, Key::TableChat)));
+            if messages.is_empty() {
+                hint(ui, tr(lang, Key::TableChatEmpty));
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("table_chat")
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+                    for m in messages {
+                        message(ui, m);
+                        ui.add_space(6.0);
+                    }
+                });
+        });
+}
+
+fn message(ui: &mut Ui, m: &ChatMessage) {
+    let strong = |text: String| {
+        RichText::new(text)
+            .color(color::TEXT)
+            .family(egui::FontFamily::Name(family::MEDIUM.into()))
+    };
+    if let Some(a) = &m.action {
+        let title = if a.character.is_empty() {
+            a.label.clone()
+        } else {
+            format!("{} · {}", a.character, a.label)
+        };
+        ui.add(egui::Label::new(strong(title)).wrap());
+        for line in &a.lines {
+            sheet::log_line(ui, line, false);
+        }
+        for roll in &a.rolls {
+            sheet::log_line(ui, &sheet::roll_line(roll), false);
+        }
+    } else if let Some(r) = &m.roll {
+        let label = if r.label.is_empty() {
+            &r.formula
+        } else {
+            &r.label
+        };
+        let total = r
+            .result
+            .as_ref()
+            .map_or_else(|| "?".to_owned(), |x| x.total.to_string());
+        sheet::log_line(ui, &format!("🎲 {label} = {total}"), false);
+    } else if let Some(h) = &m.handout {
+        ui.add(egui::Label::new(strong(format!("📜 {}", h.title))).wrap());
+    } else if let Some(text) = &m.text {
+        let c = if m.kind == "system" {
+            color::TEXT_MUTED
+        } else {
+            color::TEXT
+        };
+        ui.add(egui::Label::new(RichText::new(text).color(c)).wrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::dice::ScriptedDice;
+    use crate::system::package::Package;
+    use crate::system::template;
+
+    fn example() -> Engine {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("ttrpg-core-table-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        template::install_example_if_empty(&root).unwrap();
+        let engine = Engine::new(Package::load(&root.join("example")).unwrap()).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        engine
+    }
+
+    fn table_with(values: Values) -> Table {
+        let mut t = Table::new("c1".into(), Some("example".into()));
+        t.loaded(
+            vec![Character {
+                id: "ch1".into(),
+                system_id: "example".into(),
+                name: "Ия".into(),
+                values,
+            }],
+            Vec::new(),
+        );
+        t
+    }
+
+    #[test]
+    fn new_characters_get_their_name_field() {
+        let engine = example();
+        let values = new_values(Some(&engine), "Ия");
+        assert_eq!(values["name"], Value::Text("Ия".into()));
+        assert!(new_values(None, "Ия").is_empty());
+    }
+
+    #[test]
+    fn edits_rename_and_save_after_a_pause() {
+        let mut t = table_with(Values::new());
+        t.selected_mut()
+            .unwrap()
+            .values
+            .insert("name".into(), Value::Text("  Арн ".into()));
+        t.edited();
+        assert_eq!(t.characters[0].name, "Арн");
+        assert!(t.due_saves(false).is_empty());
+        let saved = t.due_saves(true);
+        assert_eq!(saved.len(), 1);
+        assert!(t.due_saves(true).is_empty());
+
+        // An empty name field keeps the old name.
+        t.selected_mut()
+            .unwrap()
+            .values
+            .insert("name".into(), Value::Text(" ".into()));
+        t.edited();
+        assert_eq!(t.characters[0].name, "Арн");
+    }
+
+    #[test]
+    fn server_echo_does_not_undo_newer_edits() {
+        let mut t = table_with(Values::new());
+        let stale = t.characters[0].clone();
+        t.selected_mut()
+            .unwrap()
+            .values
+            .insert("body".into(), Value::Number(4.0));
+        t.edited();
+        t.saved(stale);
+        assert_eq!(t.characters[0].values["body"], Value::Number(4.0));
+    }
+
+    #[test]
+    fn actions_apply_changes_and_describe_the_roll() {
+        let engine = example();
+        let mut t = table_with(Values::from([("hp".into(), Value::Number(3.0))]));
+        let action = t
+            .run(&engine, "rest", "Отдых", &mut ScriptedDice::new(vec![]))
+            .unwrap();
+        assert_eq!(t.characters[0].values["hp"], Value::Number(14.0));
+        assert_eq!(action.character, "Ия");
+        assert_eq!(action.system_id, "example");
+        assert_eq!(t.due_saves(true).len(), 1);
+
+        let action = t
+            .run(
+                &engine,
+                "attack",
+                "Удар",
+                &mut ScriptedDice::new(vec![10, 3]),
+            )
+            .unwrap();
+        assert_eq!(action.rolls.len(), 2);
+        assert!(t.due_saves(true).is_empty());
+        assert!(
+            t.run(&engine, "nope", "?", &mut ScriptedDice::new(vec![]))
+                .is_err()
+        );
+    }
+}

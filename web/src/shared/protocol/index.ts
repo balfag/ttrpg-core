@@ -254,7 +254,7 @@ export interface ChatMessage {
   createdAt: number
   /** null for system messages. */
   authorPlayerId: string | null
-  kind: 'text' | 'roll' | 'system' | 'handout'
+  kind: 'text' | 'roll' | 'system' | 'handout' | 'action'
   visibility: 'public' | 'private' | RollVisibility
   /** Private messages only. */
   to?: string[]
@@ -264,6 +264,17 @@ export interface ChatMessage {
   roll?: ChatRoll
   /** Handout messages only. */
   handout?: ChatHandout
+  /** Action messages only: the outcome of a character sheet action. */
+  action?: ChatAction
+}
+/** ChatAction is the outcome of a game system action that the GM's client ran. */
+export interface ChatAction {
+  systemId: string
+  actionId: string
+  label: string
+  character: string
+  lines: string[]
+  rolls: { expr: string; total: number; dice: { sides: number; value: number; kept: boolean }[] }[]
 }
 /** ChatHandout is the payload of a handout message: a normalized wiki document fragment. */
 export interface ChatHandout {
@@ -698,7 +709,18 @@ function isChatRoll(v: unknown): v is ChatRoll {
   )
 }
 
-const chatKinds: readonly unknown[] = ['text', 'roll', 'system', 'handout']
+function isChatAction(v: unknown): v is ChatAction {
+  return (
+    isObject(v) &&
+    typeof v.label === 'string' &&
+    typeof v.character === 'string' &&
+    isStringArray(v.lines) &&
+    Array.isArray(v.rolls) &&
+    v.rolls.every((r) => isObject(r) && typeof r.expr === 'string' && typeof r.total === 'number')
+  )
+}
+
+const chatKinds: readonly unknown[] = ['text', 'roll', 'system', 'handout', 'action']
 const chatVisibilities: readonly unknown[] = ['public', 'private', 'gm', 'self', 'blind']
 
 /** isChatMessageData checks a message and that its parts agree: a roll has a roll, a private message has recipients. */
@@ -716,6 +738,8 @@ function isChatMessageData(v: unknown): v is ChatMessage {
     (v.kind === 'roll') === (v.roll !== undefined) &&
     (v.handout === undefined || isChatHandout(v.handout)) &&
     (v.kind === 'handout') === (v.handout !== undefined) &&
+    (v.action === undefined || isChatAction(v.action)) &&
+    (v.kind === 'action') === (v.action !== undefined) &&
     (v.visibility === 'private') === (v.to !== undefined && v.to.length > 0)
   )
 }

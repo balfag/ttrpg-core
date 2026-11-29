@@ -18,6 +18,7 @@ type campaignJSON struct {
 	ID                string           `json:"id"`
 	Name              string           `json:"name"`
 	CreatedAt         int64            `json:"createdAt"`
+	SystemID          *string          `json:"systemId"`          // null when no game system is chosen
 	ActiveGameSession *gameSessionJSON `json:"activeGameSession"` // null when no active game
 }
 
@@ -41,6 +42,9 @@ type playerJSON struct {
 
 func newCampaignJSON(c game.Campaign) campaignJSON {
 	out := campaignJSON{ID: c.ID, Name: c.Name, CreatedAt: c.CreatedAt.UnixMilli()}
+	if c.SystemID != "" {
+		out.SystemID = &c.SystemID
+	}
 	if c.ActiveGameSession != nil {
 		out.ActiveGameSession = &gameSessionJSON{
 			ID:        c.ActiveGameSession.ID,

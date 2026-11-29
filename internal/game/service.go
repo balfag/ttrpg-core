@@ -45,6 +45,7 @@ type Campaign struct {
 	ID                string
 	Name              string
 	CreatedAt         time.Time
+	SystemID          string       // game system package; "" when not chosen
 	ActiveGameSession *GameSession // nil when this campaign has no active game
 }
 
@@ -103,7 +104,7 @@ func validName(name string, max int) (string, error) {
 // --- Campaigns ---
 
 const campaignSelect = `
-	SELECT c.id, c.name, c.created_at, gs.id, gs.started_at
+	SELECT c.id, c.name, c.created_at, c.system_id, gs.id, gs.started_at
 	FROM campaign c
 	LEFT JOIN game_session gs ON gs.campaign_id = c.id AND gs.ended_at IS NULL`
 
@@ -113,12 +114,14 @@ func scanCampaign(r rowScanner) (Campaign, error) {
 	var (
 		c         Campaign
 		createdMs int64
+		systemID  sql.NullString
 		gsID      sql.NullString
 		gsStarted sql.NullInt64
 	)
-	if err := r.Scan(&c.ID, &c.Name, &createdMs, &gsID, &gsStarted); err != nil {
+	if err := r.Scan(&c.ID, &c.Name, &createdMs, &systemID, &gsID, &gsStarted); err != nil {
 		return Campaign{}, err
 	}
+	c.SystemID = systemID.String
 	c.CreatedAt = time.UnixMilli(createdMs)
 	if gsID.Valid {
 		c.ActiveGameSession = &GameSession{ID: gsID.String, CampaignID: c.ID, StartedAt: time.UnixMilli(gsStarted.Int64)}
