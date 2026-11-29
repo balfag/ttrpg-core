@@ -277,7 +277,7 @@ func (r *Rules) host(ctx context.Context, cmd ws.Command, em ws.Emitter) (any, e
 	if len(in.Sheet) > maxSheetBytes || json.Unmarshal(in.Sheet, &probe) != nil || probe == nil {
 		return nil, ws.Errorf(protocol.CodeBadRequest, "sheet must be a JSON object of at most %d bytes", maxSheetBytes)
 	}
-	sheet := protocol.RulesSheet{SystemID: in.SystemID, Sheet: in.Sheet}
+	sheet := protocol.RulesSheet(in)
 	r.mu.Lock()
 	r.sheet, r.sheetOf = &sheet, cmd.CampaignID
 	r.mu.Unlock()
