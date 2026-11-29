@@ -20,6 +20,11 @@ type Config struct {
 	TLS      string     // "auto" (HTTPS and HTTP on one port) or "off" (HTTP only)
 
 	OpenBrowser bool // open the GM sign-in link in the default browser on start
+
+	// Host means the Rust client started this process: the sign-in token
+	// goes to stdout as one JSON line, no browser opens, and the server
+	// stops when stdin closes.
+	Host bool
 }
 
 const defaultHTTPAddr = ":7777"
@@ -71,6 +76,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	// The default depends on the final -dev value, so it is resolved after
 	// parsing; only fs.Visit can tell an explicit -open-browser=false apart
 	// from an absent flag.
+	host := fs.Bool("host", false, "run under the TTRPG CORE client: JSON ready line on stdout, stop on stdin EOF")
 	openBrowser := fs.Bool("open-browser", false, "open the GM sign-in link in the default browser on start (default: true unless -dev)")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -83,6 +89,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	})
 	var openBrowserValue bool
 	switch {
+	case *host:
+		openBrowserValue = false
 	case openSet:
 		openBrowserValue = *openBrowser
 	case openBrowserEnvSet:
@@ -106,15 +114,12 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 
 	dir := *dataDir
 	if dir == "" {
-		if *dev {
-			dir = "data"
-		} else {
-			base, err := os.UserConfigDir()
-			if err != nil {
-				return Config{}, fmt.Errorf("determine user config dir: %w", err)
-			}
-			dir = filepath.Join(base, "ttrpg-core")
+		// The app is portable (ADR-0016): it never picks a folder in the user
+		// profile, so outside -dev the caller must say where data lives.
+		if !*dev {
+			return Config{}, errors.New("data directory is required: pass -data-dir or set TTRPG_CORE_DATA_DIR")
 		}
+		dir = "data"
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -131,5 +136,6 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		LogLevel:    level,
 		TLS:         *tlsMode,
 		OpenBrowser: openBrowserValue,
+		Host:        *host,
 	}, nil
 }

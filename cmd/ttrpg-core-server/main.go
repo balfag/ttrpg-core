@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -50,7 +51,17 @@ func run() int {
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
 
-	logger.Info("starting", "version", version, "dataDir", cfg.DataDir, "dev", cfg.Dev)
+	logger.Info("starting", "version", version, "dataDir", cfg.DataDir, "dev", cfg.Dev, "host", cfg.Host)
+
+	if cfg.Host {
+		// The client holds our stdin open for as long as it wants us alive:
+		// EOF means it exited (or crashed), so shut down with it.
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			logger.Info("client closed stdin, stopping")
+			stop()
+		}()
+	}
 
 	dbPath := filepath.Join(cfg.DataDir, "ttrpg-core.db")
 	st, err := store.Open(ctx, dbPath)

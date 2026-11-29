@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -186,6 +187,45 @@ func TestAnnounce(t *testing.T) {
 			t.Errorf("the issued GM token was rejected: %v", err)
 		}
 		if strings.Contains(e.logs.String(), token) {
+			t.Error("logs contain the GM token")
+		}
+	})
+
+	t.Run("host mode", func(t *testing.T) {
+		e := newApp(t, false, nil)
+		e.app.cfg.Host = true
+		e.app.announce(context.Background(), e.ln)
+
+		var ready HostReady
+		if err := json.Unmarshal(e.out.Bytes(), &ready); err != nil {
+			t.Fatalf("out = %q is not one JSON line: %v", e.out.String(), err)
+		}
+		if strings.Count(e.out.String(), string(rune(10))) != 1 {
+			t.Fatalf("out = %q, want exactly one line", e.out.String())
+		}
+		if ready.Event != "ready" || ready.BaseURL != fmt.Sprintf("http://127.0.0.1:%d", port(e)) || ready.GMToken != "" {
+			t.Fatalf("ready = %+v", ready)
+		}
+		if _, err := e.app.auth.CreateGM(context.Background(), ready.SetupToken, "master", "master-password"); err != nil {
+			t.Fatalf("the setup token was rejected: %v", err)
+		}
+		if len(*e.opened) != 0 {
+			t.Errorf("host mode opened a browser: %v", *e.opened)
+		}
+
+		e.out.Reset()
+		e.app.announce(context.Background(), e.ln)
+		ready = HostReady{}
+		if err := json.Unmarshal(e.out.Bytes(), &ready); err != nil {
+			t.Fatal(err)
+		}
+		if ready.SetupToken != "" || ready.GMToken == "" {
+			t.Fatalf("ready after setup = %+v, want only a GM token", ready)
+		}
+		if _, err := e.app.auth.RedeemGMToken(context.Background(), ready.GMToken); err != nil {
+			t.Errorf("the GM token was rejected: %v", err)
+		}
+		if strings.Contains(e.logs.String(), ready.GMToken) {
 			t.Error("logs contain the GM token")
 		}
 	})

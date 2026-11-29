@@ -121,6 +121,30 @@ func TestLoadDevDefaultDataDir(t *testing.T) {
 	}
 }
 
+func TestLoadRequiresDataDirOutsideDev(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, err := Load(nil, env(nil)); err == nil {
+		t.Fatal("Load without -data-dir and without -dev succeeded; the server must never pick a profile folder")
+	}
+}
+
+func TestLoadHost(t *testing.T) {
+	got, err := Load([]string{"-data-dir=" + t.TempDir(), "-host"}, env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Host {
+		t.Error("Host = false, want true")
+	}
+	got, err = Load([]string{"-data-dir=" + t.TempDir()}, env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Host {
+		t.Error("Host = true without -host")
+	}
+}
+
 func TestLoadHelp(t *testing.T) {
 	_, err := Load([]string{"-h"}, env(nil))
 	if !errors.Is(err, flag.ErrHelp) {
@@ -141,6 +165,7 @@ func TestLoadOpenBrowser(t *testing.T) {
 		{name: "env overrides dev default", args: []string{"-dev"}, env: map[string]string{"TTRPG_CORE_OPEN_BROWSER": "1"}, want: true},
 		{name: "flag overrides env", args: []string{"-open-browser=false"}, env: map[string]string{"TTRPG_CORE_OPEN_BROWSER": "1"}, want: false},
 		{name: "flag enables it in dev", args: []string{"-dev", "-open-browser"}, want: true},
+		{name: "host mode never opens it", args: []string{"-host", "-open-browser"}, env: map[string]string{"TTRPG_CORE_OPEN_BROWSER": "1"}, want: false},
 		{name: "bad env", env: map[string]string{"TTRPG_CORE_OPEN_BROWSER": "maybe"}, wantErr: true},
 	}
 	for _, tt := range tests {
