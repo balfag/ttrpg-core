@@ -3,6 +3,7 @@
 //! change it. Drawing and input live in `ui::map`.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use eframe::egui::{Pos2, pos2};
 use serde::Deserialize;
@@ -200,8 +201,8 @@ pub struct Map {
     pub scenes: Vec<SceneItem>,
     /// The scene this client shows.
     pub scene: Option<Scene>,
-    /// Tokens others are dragging right now: where they are.
-    pub dragging: HashMap<String, Pos2>,
+    /// Tokens others are dragging right now: where they are and since when.
+    pub dragging: HashMap<String, (Pos2, Instant)>,
 }
 
 impl Map {
@@ -265,7 +266,7 @@ impl Map {
             MapEvent::TokenDragging { id, x, y } => {
                 let known = self.scene.as_ref().is_some_and(|s| s.token(&id).is_some());
                 if known {
-                    self.dragging.insert(id, pos2(x, y));
+                    self.dragging.insert(id, (pos2(x, y), Instant::now()));
                 }
             }
         }
@@ -323,7 +324,7 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(map.dragging["t1"], pos2(140.0, 35.0));
+        assert_eq!(map.dragging["t1"].0, pos2(140.0, 35.0));
         map.apply(parse("token.changed", json!({ "token": moved })).unwrap());
         assert!(map.dragging.is_empty());
         assert_eq!(map.scene.as_ref().unwrap().token("t1").unwrap().x, 175.0);

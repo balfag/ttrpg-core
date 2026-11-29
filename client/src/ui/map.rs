@@ -40,7 +40,10 @@ pub struct MapView {
     scenes_folded: bool,
     /// Edits of the panels, kept until they are sent.
     scene_name: Edit,
-    grid_size: Option<(String, u32)>,
+    /// Scene id, the stored cell size and the one in the field.
+    grid_size: Option<(String, u32, u32)>,
+    /// A dropped token shown where it landed until the server answers.
+    landed: Option<Landed>,
     token_name: Edit,
     confirm_delete: bool,
 }
@@ -49,19 +52,38 @@ pub struct MapView {
 #[derive(Debug, Default)]
 struct Edit {
     id: String,
+    /// The stored value the text started from.
+    seen: String,
     text: String,
 }
 
 impl Edit {
-    /// The field's text for `id`, reloaded from `value` when the object
-    /// changes.
+    /// The field's text for `id`, reloaded from `value` when the object or
+    /// its stored value changes.
     fn of(&mut self, id: &str, value: &str) -> &mut String {
-        if self.id != id {
+        if self.id != id || self.seen != value {
             self.id = id.to_owned();
+            self.seen = value.to_owned();
             self.text = value.to_owned();
         }
         &mut self.text
     }
+
+    /// Puts the stored value back, after a refused edit.
+    fn reset(&mut self) {
+        self.text.clone_from(&self.seen);
+    }
+}
+
+/// How long a position nobody confirms is trusted: an own drop waiting for
+/// the server, or someone else's drag.
+pub const UNCONFIRMED: Duration = Duration::from_secs(3);
+
+#[derive(Debug)]
+struct Landed {
+    id: String,
+    at: Pos2,
+    since: Instant,
 }
 
 #[derive(Debug)]
@@ -89,8 +111,7 @@ pub fn show(
         take_dropped(ui, view, state);
     }
 
-    let response = ui.interact(rect, ui.make_persistent_id("map"), Sense::click_and_drag());
-    camera_input(ui, view, &response, rect);
+    let response = ui.interact(free, ui.make_persistent_id("map"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
 
     let Some(scene) = state.map.scene.clone() else {
@@ -104,6 +125,7 @@ pub fn show(
         if state.link == Link::Online {
             widgets::empty_state(ui, free, tr(lang, key));
         }
+        camera_input(ui, view, &response, rect);
         if gm {
             scene_panel(ui, lang, view, state, free);
         }
@@ -119,12 +141,15 @@ pub fn show(
         view.fitted = Some(scene.id.clone());
         view.selected = None;
         view.drag = None;
+        view.landed = None;
     }
-    view.centre = view.camera.to_world(rect, free.center());
 
+    // Tokens first: a press on a token starts its drag, not a pan.
     tokens_input(ui, view, state, &response, rect, &scene, gm);
+    camera_input(ui, view, &response, rect);
+    view.centre = view.camera.to_world(rect, free.center());
     draw_scene(ui, &painter, view, state, rect, &scene);
-    draw_tokens(ui, &painter, view, state, rect, &scene, gm);
+    draw_tokens(ui, &painter, view, state, (rect, free), &scene, gm);
 
     if gm {
         let below = scene_panel(ui, lang, view, state, free);
@@ -177,12 +202,15 @@ fn position(view: &MapView, state: &LiveState, token: &Token) -> Pos2 {
     if let Some(d) = view.drag.as_ref().filter(|d| d.id == token.id) {
         return d.at;
     }
+    if let Some(l) = view.landed.as_ref().filter(|l| l.id == token.id) {
+        return l.at;
+    }
     state
         .map
         .dragging
         .get(&token.id)
-        .copied()
-        .unwrap_or(pos2(token.x, token.y))
+        .filter(|(_, since)| since.elapsed() < UNCONFIRMED)
+        .map_or(pos2(token.x, token.y), |(at, _)| *at)
 }
 
 /// The token under a world point, topmost first.
@@ -212,6 +240,15 @@ fn tokens_input(
     let online = state.link == Link::Online;
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let world = pointer.map(|p| view.camera.to_world(rect, p));
+    // The drop is confirmed once the stored token is there, or forgotten.
+    if let Some(l) = &view.landed {
+        let confirmed = scene.token(&l.id).is_none_or(|t| pos2(t.x, t.y) == l.at);
+        if confirmed || l.since.elapsed() >= UNCONFIRMED {
+            view.landed = None;
+        } else {
+            ui.ctx().request_repaint_after(UNCONFIRMED);
+        }
+    }
 
     if response.drag_started_by(egui::PointerButton::Primary)
         && online
@@ -248,17 +285,13 @@ fn tokens_input(
         && let Some(t) = scene.token(&drag.id)
     {
         let to = drop_point(&scene.grid, scene, t, drag.at);
-        if let Some(stored) = state
-            .map
-            .scene
-            .as_mut()
-            .and_then(|s| s.tokens.iter_mut().find(|x| x.id == drag.id))
-        {
-            // Shown where it was dropped until the server confirms it.
-            stored.x = to.x;
-            stored.y = to.y;
-        }
         state.live.move_token(&drag.id, to.x, to.y);
+        // Shown where it was dropped until the server confirms or refuses it.
+        view.landed = Some(Landed {
+            id: drag.id,
+            at: to,
+            since: Instant::now(),
+        });
     }
     if response.clicked()
         && let Some(world) = world
@@ -362,7 +395,7 @@ fn draw_tokens(
     painter: &egui::Painter,
     view: &MapView,
     state: &mut LiveState,
-    rect: Rect,
+    (rect, free): (Rect, Rect),
     scene: &Scene,
     gm: bool,
 ) {
@@ -370,7 +403,7 @@ fn draw_tokens(
     let cell = scene.grid.size_px as f32;
     let hover = ui
         .input(|i| i.pointer.hover_pos())
-        .filter(|p| rect.contains(*p))
+        .filter(|p| free.contains(*p))
         .map(|p| cam.to_world(rect, p));
     let hovered = hover
         .and_then(|w| token_at(view, state, scene, w))
@@ -636,28 +669,27 @@ fn scene_panel(
                 .desired_width(f32::INFINITY)
                 .margin(Margin::symmetric(8, 5)),
         );
-        if field.lost_focus()
-            && let Some(n) = crate::ui::table::valid_name(&view.scene_name.text)
-            && n != scene.name
-        {
-            state
-                .live
-                .update_scene(&scene.id, serde_json::json!({ "name": n }));
+        if field.lost_focus() {
+            match crate::ui::table::valid_name(&view.scene_name.text) {
+                Some(n) if n != scene.name => state
+                    .live
+                    .update_scene(&scene.id, serde_json::json!({ "name": n })),
+                Some(_) => {}
+                None => view.scene_name.reset(),
+            }
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr(lang, Key::MapCell)).color(color::TEXT_MUTED));
+            let stored = scene.grid.size_px;
             if view
                 .grid_size
                 .as_ref()
-                .is_none_or(|(id, _)| *id != scene.id)
+                .is_none_or(|(id, seen, _)| *id != scene.id || *seen != stored)
             {
-                view.grid_size = Some((scene.id.clone(), scene.grid.size_px));
+                view.grid_size = Some((scene.id.clone(), stored, stored));
             }
-            if let Some((_, px)) = &mut view.grid_size {
-                let drag = ui.add_enabled(
-                    online,
-                    egui::DragValue::new(px).range(10..=500).suffix(" px"),
-                );
+            if let Some((_, _, px)) = &mut view.grid_size {
+                let drag = ui.add_enabled(online, egui::DragValue::new(px).range(10..=500));
                 let done = drag.drag_stopped() || (drag.changed() && !drag.dragged());
                 if done && *px != scene.grid.size_px {
                     let mut grid = scene.grid.clone();
@@ -727,11 +759,15 @@ fn token_panel(
                 .desired_width(f32::INFINITY)
                 .margin(Margin::symmetric(8, 5)),
         );
-        if field.lost_focus() && view.token_name.text.trim() != token.name {
+        if field.lost_focus() {
             let n: String = view.token_name.text.trim().chars().take(100).collect();
-            state
-                .live
-                .update_token(&token.id, serde_json::json!({ "name": n }));
+            if n.is_empty() {
+                view.token_name.reset();
+            } else if n != token.name {
+                state
+                    .live
+                    .update_token(&token.id, serde_json::json!({ "name": n }));
+            }
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr(lang, Key::MapSize)).color(color::TEXT_MUTED));

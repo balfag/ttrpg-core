@@ -314,9 +314,14 @@ pub fn show(
                         .collect()
                 })
                 .unwrap_or_default();
-            let can_place = live
-                .as_deref()
-                .is_some_and(|l| l.link == Link::Online && l.map.scene.is_some());
+            let hosted_here = host
+                .hosting
+                .as_ref()
+                .is_some_and(|h| h.campaign_id == table.campaign_id);
+            let can_place = hosted_here
+                && live
+                    .as_deref()
+                    .is_some_and(|l| l.link == Link::Online && l.map.scene.is_some());
             out.table = characters(&mut top, lang, table, systems, &players, can_place);
             let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
             let names = live.as_ref().map(|l| l.names()).unwrap_or_default();

@@ -535,7 +535,12 @@ impl App {
     /// Sends what the table panel asked for; the preview applies it at once.
     fn table_action(&mut self, action: TableAction) {
         if let TableAction::PlaceToken { name, owner } = action {
-            if let Some(live) = &mut self.gm_live
+            let hosted_here = match (&self.host.hosting, &self.table) {
+                (Some(h), Some(t)) => h.campaign_id == t.campaign_id,
+                _ => false,
+            };
+            if hosted_here
+                && let Some(live) = &mut self.gm_live
                 && let Some(scene) = &live.map.scene
             {
                 let fields = crate::ui::map::character_token(

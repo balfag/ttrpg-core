@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
@@ -16,6 +17,8 @@ use crate::remote::Remote;
 const MAX_SIDE: u32 = 4096;
 /// Pictures fetched at once.
 const MAX_LOADING: usize = 4;
+/// How long a picture that failed waits before the next try.
+const RETRY_AFTER: Duration = Duration::from_secs(10);
 
 /// Where pictures come from.
 pub enum Source {
@@ -52,7 +55,7 @@ pub struct Uploaded {
 enum Slot {
     Loading,
     Ready(TextureHandle),
-    Failed,
+    Failed(Instant),
 }
 
 /// Textures by asset id, loaded on demand.
@@ -98,8 +101,12 @@ impl Images {
         self.receive(ctx);
         match self.slots.get(asset_id) {
             Some(Slot::Ready(t)) => return Some(t.clone()),
-            Some(_) => return None,
-            None => {}
+            Some(Slot::Loading) => return None,
+            Some(Slot::Failed(at)) if at.elapsed() < RETRY_AFTER => {
+                ctx.request_repaint_after(RETRY_AFTER - at.elapsed());
+                return None;
+            }
+            _ => {}
         }
         let source = self.source.clone()?;
         if self.loading >= MAX_LOADING {
@@ -122,7 +129,8 @@ impl Images {
         });
         if spawned.is_err() {
             self.loading -= 1;
-            self.slots.insert(asset_id.to_owned(), Slot::Failed);
+            self.slots
+                .insert(asset_id.to_owned(), Slot::Failed(Instant::now()));
         }
         None
     }
@@ -180,7 +188,7 @@ impl Images {
                     image,
                     TextureOptions::LINEAR,
                 )),
-                None => Slot::Failed,
+                None => Slot::Failed(Instant::now()),
             };
             self.slots.insert(id, slot);
         }
