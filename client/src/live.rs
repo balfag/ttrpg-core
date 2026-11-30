@@ -272,12 +272,28 @@ impl Live {
         self.notify("token.drag", json!({ "tokenId": token_id, "x": x, "y": y }));
     }
 
-    /// The GM: turns the fog of a scene on or off.
-    pub fn set_fog(&mut self, scene_id: &str, enabled: bool) {
-        self.command(
-            "fog.set",
-            json!({ "sceneId": scene_id, "enabled": enabled }),
-        );
+    /// The GM: turns the fog of a scene on or off, and when given its vision
+    /// and the memory of the explored places.
+    pub fn set_fog(
+        &mut self,
+        scene_id: &str,
+        enabled: bool,
+        vision: Option<bool>,
+        explored: Option<bool>,
+    ) {
+        let mut d = json!({ "sceneId": scene_id, "enabled": enabled });
+        if let Some(v) = vision {
+            d["vision"] = json!(v);
+        }
+        if let Some(e) = explored {
+            d["explored"] = json!(e);
+        }
+        self.command("fog.set", d);
+    }
+
+    /// The GM: the players forget what they explored of a scene.
+    pub fn forget_fog(&mut self, scene_id: &str) {
+        self.command("fog.forget", json!({ "sceneId": scene_id }));
     }
 
     /// The GM: reveals (`fog.reveal`) or hides again (`fog.hide`) a figure.

@@ -47,6 +47,12 @@ import fogHidePolygon from '../../../../internal/ws/protocol/testdata/fog_hide_p
 import fogRevealCircle from '../../../../internal/ws/protocol/testdata/fog_reveal_circle_command.json'
 import fogRevealRect from '../../../../internal/ws/protocol/testdata/fog_reveal_rect_command.json'
 import fogSet from '../../../../internal/ws/protocol/testdata/fog_set_command.json'
+import fogChangedVision from '../../../../internal/ws/protocol/testdata/fog_changed_vision.json'
+import fogForgetExample from '../../../../internal/ws/protocol/testdata/fog_forget_command.json'
+import fogSetVision from '../../../../internal/ws/protocol/testdata/fog_set_vision_command.json'
+import tokenChangedSight from '../../../../internal/ws/protocol/testdata/token_changed_sight.json'
+import tokenRemovedSight from '../../../../internal/ws/protocol/testdata/token_removed_sight.json'
+import wallsChangedSight from '../../../../internal/ws/protocol/testdata/walls_changed_sight.json'
 import helloAckFresh from '../../../../internal/ws/protocol/testdata/hello_ack_fresh.json'
 import helloAckResumed from '../../../../internal/ws/protocol/testdata/hello_ack_resumed.json'
 import helloCommandExample from '../../../../internal/ws/protocol/testdata/hello_command.json'
@@ -165,6 +171,10 @@ describe('server examples pass their guards', () => {
     ['drawing_changed', drawingChanged, isDrawingChanged],
     ['drawing_removed', drawingRemoved, isDrawingRemoved],
     ['walls_changed', wallsChanged, isWallsChanged],
+    ['walls_changed_sight', wallsChangedSight, isWallsChanged],
+    ['token_changed_sight', tokenChangedSight, isTokenChanged],
+    ['token_removed_sight', tokenRemovedSight, isTokenRemoved],
+    ['fog_changed_vision', fogChangedVision, isFogChanged],
     ['walls_removed', wallsRemoved, isWallsRemoved],
     ['wall_create_ack', wallCreateAck, isWallCreateAck],
     ['ping_shown', pingShown, isPingShown],
@@ -210,6 +220,8 @@ describe('server examples pass their guards', () => {
       pingPlaceExample,
       rulerUpdateExample,
       fogSet,
+      fogSetVision,
+      fogForgetExample,
       fogRevealRect,
       fogHidePolygon,
       fogRevealCircle,

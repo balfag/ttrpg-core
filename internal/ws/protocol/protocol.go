@@ -170,6 +170,13 @@ type AssetRef struct {
 type Fog struct {
 	Enabled bool    `json:"enabled"`
 	Ops     []FogOp `json:"ops"` // never null: "[]" for a new scene
+	// Vision (with Enabled): players see what their tokens see past the
+	// walls instead of what Ops reveal.
+	Vision bool `json:"vision"`
+	// Explored (with Vision): players keep, greyed, the places they saw.
+	Explored bool `json:"explored"`
+	// Epoch grows when the GM makes the players forget what they explored.
+	Epoch int `json:"epoch"`
 }
 
 // MarshalJSON encodes a nil Ops as [].
@@ -442,6 +449,16 @@ type TokenRef struct {
 // TokenChanged is the data of token.changed.
 type TokenChanged struct {
 	Token Token `json:"token"`
+	// Tokens, to a player on a scene with vision: every token they see now,
+	// which replaces their list.
+	Tokens *[]Token `json:"tokens,omitempty"`
+}
+
+// TokenRemoved is the data of token.removed.
+type TokenRemoved struct {
+	TokenID string `json:"tokenId"`
+	// Tokens is as in TokenChanged.
+	Tokens *[]Token `json:"tokens,omitempty"`
 }
 
 // Message types of the fog of war of M1.
@@ -450,6 +467,7 @@ const (
 	TypeFogReveal  = "fog.reveal"
 	TypeFogHide    = "fog.hide"
 	TypeFogReset   = "fog.reset"
+	TypeFogForget  = "fog.forget"
 	TypeFogChanged = "fog.changed"
 )
 
@@ -457,6 +475,10 @@ const (
 type FogSet struct {
 	SceneID string `json:"sceneId"`
 	Enabled bool   `json:"enabled"`
+	// Vision and Explored, when given, switch the vision mode and the memory of
+	// the explored places.
+	Vision   *bool `json:"vision,omitempty"`
+	Explored *bool `json:"explored,omitempty"`
 }
 
 // FogShape is the data of fog.reveal and fog.hide. fog.reset uses SceneRef.
@@ -598,12 +620,16 @@ type WallDelete struct {
 type WallsChanged struct {
 	SceneID string `json:"sceneId"`
 	Walls   []Wall `json:"walls"`
+	// Tokens is as in TokenChanged: a door may open the view.
+	Tokens *[]Token `json:"tokens,omitempty"`
 }
 
 // WallsRemoved is the data of walls.removed.
 type WallsRemoved struct {
 	SceneID string   `json:"sceneId"`
 	WallIDs []string `json:"wallIds"`
+	// Tokens is as in TokenChanged.
+	Tokens *[]Token `json:"tokens,omitempty"`
 }
 
 // PingPlace is the data of ping.place; Focus (GM only) moves the cameras.

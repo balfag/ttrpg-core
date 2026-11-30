@@ -1,0 +1,50 @@
+{
+  "t": "fog.changed",
+  "seq": 26,
+  "d": {
+    "sceneId": "01J00000000000000000000SC2",
+    "fog": {
+      "enabled": true,
+      "ops": [],
+      "vision": true,
+      "explored": true,
+      "epoch": 2
+    },
+    "tokens": [
+      {
+        "id": "01J00000000000000000000TK1",
+        "sceneId": "01J00000000000000000000SC2",
+        "layer": "tokens",
+        "x": 350,
+        "y": 210.5,
+        "w": 1,
+        "h": 1,
+        "rotation": 90,
+        "z": 3,
+        "name": "",
+        "nameVisibility": "gm",
+        "image": {
+          "assetId": "01J00000000000000000000AS2",
+          "url": "/assets/01J00000000000000000000AS2"
+        },
+        "hidden": false,
+        "locked": false,
+        "owners": [
+          "01J00000000000000000000PL2"
+        ],
+        "bars": [
+          {
+            "key": "ac",
+            "value": 15,
+            "max": 15,
+            "visibility": "all"
+          }
+        ],
+        "conditions": [
+          "prone"
+        ],
+        "characterId": null
+      }
+    ]
+  }
+}

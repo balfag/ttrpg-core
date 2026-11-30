@@ -117,12 +117,29 @@ type FogResult struct {
 	Active  bool
 	Fog     protocol.Fog
 	Tokens  []protocol.Token
+	Walls   []protocol.Wall // with vision on
+	Cell    float64
 }
 
-// SetFog switches the fog of a scene on or off.
+// SetFog switches the fog of a scene on or off, and its vision and memory of
+// the explored places when given.
 func (s *Service) SetFog(ctx context.Context, campaignID string, in protocol.FogSet) (FogResult, error) {
 	return s.changeFog(ctx, campaignID, in.SceneID, func(f *protocol.Fog) error {
 		f.Enabled = in.Enabled
+		if in.Vision != nil {
+			f.Vision = *in.Vision
+		}
+		if in.Explored != nil {
+			f.Explored = *in.Explored
+		}
+		return nil
+	})
+}
+
+// ForgetFog makes the players forget the places of a scene they explored.
+func (s *Service) ForgetFog(ctx context.Context, campaignID, sceneID string) (FogResult, error) {
+	return s.changeFog(ctx, campaignID, sceneID, func(f *protocol.Fog) error {
+		f.Epoch++
 		return nil
 	})
 }
@@ -178,7 +195,12 @@ func (s *Service) changeFog(ctx context.Context, campaignID, sceneID string, cha
 		if err != nil {
 			return err
 		}
-		res = FogResult{SceneID: sceneID, Active: active == sceneID, Fog: fog, Tokens: tokens}
+		res = FogResult{SceneID: sceneID, Active: active == sceneID, Fog: fog, Tokens: tokens, Cell: float64(row.grid.SizePx)}
+		if fog.Enabled && fog.Vision {
+			if res.Walls, err = listWalls(ctx, tx, sceneID); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	return res, err

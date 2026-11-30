@@ -68,10 +68,19 @@ func validDoor(door string) error {
 }
 
 // WallsResult is walls after a change and whether their scene was active.
+// State is the scene after the change, for the sight of the players.
 type WallsResult struct {
 	SceneID string
 	Walls   []protocol.Wall
 	Active  bool
+	State   sceneState
+}
+
+// sightAfter is the state of a scene after a change of its walls: with vision
+// on, every wall and token, so the players' lists follow a door.
+func sightAfter(ctx context.Context, tx *sql.Tx, campaignID, sceneID string) (sceneState, error) {
+	sc, err := loadTokenScene(ctx, tx, campaignID, sceneID)
+	return sc.state(), err
 }
 
 // CreateWalls adds walls to a scene of the campaign; the GM only.
@@ -113,7 +122,8 @@ func (s *Service) CreateWalls(ctx context.Context, campaignID string, in protoco
 			res.Walls = append(res.Walls, w)
 		}
 		res.Active = active
-		return nil
+		res.State, err = sightAfter(ctx, tx, campaignID, in.SceneID)
+		return err
 	})
 	return res, err
 }
@@ -158,7 +168,8 @@ func (s *Service) UpdateWall(ctx context.Context, campaignID string, v ws.Viewer
 			return fmt.Errorf("update wall: %w", err)
 		}
 		res = WallsResult{SceneID: w.SceneID, Walls: []protocol.Wall{w}, Active: active}
-		return nil
+		res.State, err = sightAfter(ctx, tx, campaignID, w.SceneID)
+		return err
 	})
 	return res, err
 }
@@ -247,7 +258,8 @@ func (s *Service) DeleteWalls(ctx context.Context, campaignID string, in protoco
 			res.Walls = append(res.Walls, protocol.Wall{ID: id, SceneID: in.SceneID})
 		}
 		res.Active = active
-		return nil
+		res.State, err = sightAfter(ctx, tx, campaignID, in.SceneID)
+		return err
 	})
 	return res, err
 }

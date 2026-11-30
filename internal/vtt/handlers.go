@@ -38,6 +38,7 @@ func Register(hub *ws.Hub, s *Service, roller dice.Roller) {
 		protocol.TypeFogReveal: h.fogReveal,
 		protocol.TypeFogHide:   h.fogHide,
 		protocol.TypeFogReset:  h.fogReset,
+		protocol.TypeFogForget: h.fogForget,
 	} {
 		hub.Handle(t, fn, ws.HandlerOptions{})
 	}
@@ -135,7 +136,7 @@ func sceneChanged(scene protocol.SceneView, wasActive bool) ws.Renderer {
 // see; scene holds all of them and is not changed.
 func sceneActivated(scene protocol.SceneView) ws.Renderer {
 	return func(v ws.Viewer) (string, any, bool) {
-		return protocol.TypeSceneActivated, protocol.SceneActivated{Scene: sceneFor(scene, v, sceneState{Active: true, Fog: scene.Fog})}, true
+		return protocol.TypeSceneActivated, protocol.SceneActivated{Scene: sceneFor(scene, v, stateOf(scene, true))}, true
 	}
 }
 
@@ -266,9 +267,9 @@ func tokenChanged(t protocol.Token, st sceneState) ws.Renderer {
 		case !st.Active:
 			return "", nil, false
 		case TokenVisible(t, v, st):
-			return protocol.TypeTokenChanged, protocol.TokenChanged{Token: RenderToken(t, v)}, true
+			return protocol.TypeTokenChanged, protocol.TokenChanged{Token: RenderToken(t, v), Tokens: seenList(v, st)}, true
 		}
-		return protocol.TypeTokenRemoved, protocol.TokenRef{TokenID: t.ID}, true
+		return protocol.TypeTokenRemoved, protocol.TokenRemoved{TokenID: t.ID, Tokens: seenList(v, st)}, true
 	}
 }
 
@@ -276,7 +277,7 @@ func tokenChanged(t protocol.Token, st sceneState) ws.Renderer {
 // if the player never saw the token: the client ignores an unknown id.
 func tokenRemoved(tokenID string, st sceneState) ws.Renderer {
 	return func(v ws.Viewer) (string, any, bool) {
-		return protocol.TypeTokenRemoved, protocol.TokenRef{TokenID: tokenID}, v.IsGM || st.Active
+		return protocol.TypeTokenRemoved, protocol.TokenRemoved{TokenID: tokenID, Tokens: seenList(v, st)}, v.IsGM || st.Active
 	}
 }
 
@@ -353,8 +354,11 @@ func (h *handlers) tokenDrag(ctx context.Context, cmd ws.Command, em ws.Emitter)
 	if err != nil || !ok {
 		return nil, nil
 	}
+	// Seen where it is dragged to, as it will be seen when dropped there.
+	at := res.Token
+	at.X, at.Y = in.X, in.Y
 	em.Transient(protocol.TypeTokenDragging, in, func(v ws.Viewer) bool {
-		return TokenVisible(res.Token, v, res.State)
+		return TokenVisible(at, v, res.State)
 	})
 	return nil, nil
 }
@@ -382,7 +386,7 @@ func (h *handlers) tokenDelete(ctx context.Context, cmd ws.Command, em ws.Emitte
 // with all the tokens of the scene they see now (a possibly empty list), which
 // replaces their own; there are no token.changed or token.removed for it.
 func fogChanged(res FogResult) ws.Renderer {
-	st := sceneState{Active: res.Active, Fog: res.Fog}
+	st := sceneState{Active: res.Active, Fog: res.Fog, Walls: res.Walls, Tokens: res.Tokens, Cell: res.Cell}
 	return func(v ws.Viewer) (string, any, bool) {
 		d := protocol.FogChanged{SceneID: res.SceneID, Fog: res.Fog}
 		switch {
@@ -445,6 +449,22 @@ func (h *handlers) fogReset(ctx context.Context, cmd ws.Command, em ws.Emitter) 
 		return nil, err
 	}
 	res, err := h.s.ResetFog(ctx, cmd.CampaignID, in.SceneID)
+	if err != nil {
+		return nil, commandError(err)
+	}
+	em.Emit(fogChanged(res))
+	return nil, nil
+}
+
+func (h *handlers) fogForget(ctx context.Context, cmd ws.Command, em ws.Emitter) (any, error) {
+	if err := gmOnly(cmd); err != nil {
+		return nil, err
+	}
+	var in protocol.SceneRef
+	if err := decode(cmd, &in); err != nil {
+		return nil, err
+	}
+	res, err := h.s.ForgetFog(ctx, cmd.CampaignID, in.SceneID)
 	if err != nil {
 		return nil, commandError(err)
 	}
@@ -597,8 +617,11 @@ func (h *handlers) showRuler(ctx context.Context, cmd ws.Command, em ws.Emitter,
 // wallsChanged shows the GM every wall change and a player those of the
 // scene that was active when they changed.
 func wallsChanged(res WallsResult) ws.Renderer {
-	d := protocol.WallsChanged{SceneID: res.SceneID, Walls: res.Walls}
 	return func(v ws.Viewer) (string, any, bool) {
+		d := protocol.WallsChanged{SceneID: res.SceneID, Walls: res.Walls}
+		if res.Active {
+			d.Tokens = seenList(v, res.State)
+		}
 		return protocol.TypeWallsChanged, d, v.IsGM || res.Active
 	}
 }
@@ -609,6 +632,10 @@ func wallsRemoved(res WallsResult) ws.Renderer {
 		d.WallIDs = append(d.WallIDs, w.ID)
 	}
 	return func(v ws.Viewer) (string, any, bool) {
+		d := d
+		if res.Active {
+			d.Tokens = seenList(v, res.State)
+		}
 		return protocol.TypeWallsRemoved, d, v.IsGM || res.Active
 	}
 }

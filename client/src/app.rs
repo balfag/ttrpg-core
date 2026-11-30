@@ -1002,6 +1002,7 @@ impl App {
                     ));
                     state.images = crate::images::Images::with_source(pictures);
                     state.campaign_name = Some(joined.campaign_name);
+                    state.memory = Some(self.dirs.client.join("explored"));
                     self.play = Some(state);
                     self.play_view = GameView::default();
                     self.join = None;

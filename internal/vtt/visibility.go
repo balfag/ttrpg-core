@@ -11,12 +11,65 @@ import (
 type sceneState struct {
 	Active bool         // the scene is the campaign's active scene
 	Fog    protocol.Fog // the fog of the scene
+	// With vision on: the walls and every token of the scene, after the
+	// change being sent, and the size of a cell.
+	Walls  []protocol.Wall
+	Tokens []protocol.Token
+	Cell   float64
+}
+
+// vision reports whether players see by the sight of their tokens.
+func (s sceneState) vision() bool { return s.Fog.Enabled && s.Fog.Vision }
+
+// with is s where the token t is as given (added if new).
+func (s sceneState) with(t protocol.Token) sceneState {
+	if !s.vision() {
+		return s
+	}
+	tokens := make([]protocol.Token, 0, len(s.Tokens)+1)
+	found := false
+	for _, x := range s.Tokens {
+		if x.ID == t.ID {
+			x, found = t, true
+		}
+		tokens = append(tokens, x)
+	}
+	if !found {
+		tokens = append(tokens, t)
+	}
+	s.Tokens = tokens
+	return s
+}
+
+// without is s with no token tokenID.
+func (s sceneState) without(tokenID string) sceneState {
+	if !s.vision() {
+		return s
+	}
+	s.Tokens = slices.DeleteFunc(slices.Clone(s.Tokens), func(t protocol.Token) bool { return t.ID == tokenID })
+	return s
+}
+
+// stateOf is the state of a whole scene, its tokens all there.
+func stateOf(scene protocol.SceneView, active bool) sceneState {
+	return sceneState{Active: active, Fog: scene.Fog, Walls: scene.Walls, Tokens: scene.Tokens, Cell: float64(scene.Grid.SizePx)}
+}
+
+// seenList is, for a player on a scene with vision, the tokens they see,
+// sent along with an event so their list follows the sight; nil otherwise.
+func seenList(v ws.Viewer, s sceneState) *[]protocol.Token {
+	if v.IsGM || !s.vision() {
+		return nil
+	}
+	list := visibleTokens(s.Tokens, v, s)
+	return &list
 }
 
 // TokenVisible reports whether v sees t (protocol.md, «Видимость фишки для игрока»):
 // the GM sees everything; a player sees tokens of the active scene only, never
 // layer gm; an owner sees own tokens even when hidden; others see tokens that
-// are not hidden and, with the fog on, stand in a revealed place.
+// are not hidden and, with the fog on, stand in a revealed place or, with
+// vision, in sight of a token of v.
 func TokenVisible(t protocol.Token, v ws.Viewer, s sceneState) bool {
 	if v.IsGM {
 		return true
@@ -27,7 +80,13 @@ func TokenVisible(t protocol.Token, v ws.Viewer, s sceneState) bool {
 	if owns(t, v) {
 		return true
 	}
-	return !t.Hidden && revealed(s.Fog, t.X, t.Y)
+	if t.Hidden {
+		return false
+	}
+	if s.vision() {
+		return inSight(eyes(v, s.Tokens), marks(t, s.Cell), s.Walls)
+	}
+	return revealed(s.Fog, t.X, t.Y)
 }
 
 func owns(t protocol.Token, v ws.Viewer) bool {

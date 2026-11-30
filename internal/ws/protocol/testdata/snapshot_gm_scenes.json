@@ -84,7 +84,10 @@
                 ]
               }
             }
-          ]
+          ],
+          "vision": false,
+          "explored": false,
+          "epoch": 0
         },
         "tokens": [
           {

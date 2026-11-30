@@ -8,6 +8,7 @@ pub mod panels;
 pub mod play;
 pub mod screens;
 pub mod sheet;
+pub mod sight;
 pub mod systems;
 pub mod table;
 pub mod tools;

@@ -228,7 +228,17 @@ func examples(t *testing.T) map[string]Envelope {
 		"token_changed":      with(mustNew(t, TypeTokenChanged, TokenChanged{Token: goblin}), func(e *Envelope) { e.Seq = 24 }),
 		"token_changed_player": with(mustNew(t, TypeTokenChanged, TokenChanged{Token: goblinForPlayer}),
 			func(e *Envelope) { e.Seq = 24 }),
-		"token_removed":  with(mustNew(t, TypeTokenRemoved, TokenRef{TokenID: goblin.ID}), func(e *Envelope) { e.Seq = 25 }),
+		"token_removed": with(mustNew(t, TypeTokenRemoved, TokenRef{TokenID: goblin.ID}), func(e *Envelope) { e.Seq = 25 }),
+		"token_changed_sight": with(mustNew(t, TypeTokenChanged, TokenChanged{Token: goblinForPlayer, Tokens: &[]Token{goblinForPlayer}}),
+			func(e *Envelope) { e.Seq = 24 }),
+		"token_removed_sight": with(mustNew(t, TypeTokenRemoved, TokenRemoved{TokenID: goblin.ID, Tokens: &[]Token{}}),
+			func(e *Envelope) { e.Seq = 25 }),
+		"fog_set_vision_command": with(mustNew(t, TypeFogSet, FogSet{SceneID: crypt.ID, Enabled: true, Vision: boolPtr(true), Explored: boolPtr(true)}),
+			func(e *Envelope) { e.ID = "c-34" }),
+		"fog_forget_command": with(mustNew(t, TypeFogForget, SceneRef{SceneID: crypt.ID}), func(e *Envelope) { e.ID = "c-35" }),
+		"fog_changed_vision": with(mustNew(t, TypeFogChanged, FogChanged{
+			SceneID: crypt.ID, Fog: Fog{Enabled: true, Vision: true, Explored: true, Epoch: 2}, Tokens: []Token{goblinForPlayer},
+		}), func(e *Envelope) { e.Seq = 26 }),
 		"token_dragging": mustNew(t, TypeTokenDragging, TokenMove{TokenID: goblin.ID, X: 400.5, Y: 250}),
 		"fog_set_command": with(mustNew(t, TypeFogSet, FogSet{SceneID: crypt.ID, Enabled: true}),
 			func(e *Envelope) { e.ID = "c-9" }),
@@ -306,10 +316,12 @@ func examples(t *testing.T) map[string]Envelope {
 		"wall_create_command": with(mustNew(t, TypeWallCreate, WallCreate{
 			SceneID: crypt.ID, Walls: []WallNew{{C: [4]float64{0, 0, 140, 70}}, {C: [4]float64{140, 70, 210, 70}, Door: "closed"}},
 		}), func(e *Envelope) { e.ID = "c-31" }),
-		"wall_create_ack":      with(mustNew(t, TypeAck, WallCreateAck{WallIDs: []string{"01J00000000000000000000WL0", door.ID}}), func(e *Envelope) { e.Re = "c-31" }),
-		"wall_update_command":  with(mustNew(t, TypeWallUpdate, WallUpdate{WallID: door.ID, Door: strPtr("open")}), func(e *Envelope) { e.ID = "c-32" }),
-		"wall_delete_command":  with(mustNew(t, TypeWallDelete, WallDelete{SceneID: crypt.ID, WallIDs: []string{door.ID}}), func(e *Envelope) { e.ID = "c-33" }),
-		"walls_changed":        with(mustNew(t, TypeWallsChanged, WallsChanged{SceneID: crypt.ID, Walls: []Wall{door}}), func(e *Envelope) { e.Seq = 35 }),
+		"wall_create_ack":     with(mustNew(t, TypeAck, WallCreateAck{WallIDs: []string{"01J00000000000000000000WL0", door.ID}}), func(e *Envelope) { e.Re = "c-31" }),
+		"wall_update_command": with(mustNew(t, TypeWallUpdate, WallUpdate{WallID: door.ID, Door: strPtr("open")}), func(e *Envelope) { e.ID = "c-32" }),
+		"wall_delete_command": with(mustNew(t, TypeWallDelete, WallDelete{SceneID: crypt.ID, WallIDs: []string{door.ID}}), func(e *Envelope) { e.ID = "c-33" }),
+		"walls_changed":       with(mustNew(t, TypeWallsChanged, WallsChanged{SceneID: crypt.ID, Walls: []Wall{door}}), func(e *Envelope) { e.Seq = 35 }),
+		"walls_changed_sight": with(mustNew(t, TypeWallsChanged, WallsChanged{SceneID: crypt.ID, Walls: []Wall{door}, Tokens: &[]Token{goblinForPlayer}}),
+			func(e *Envelope) { e.Seq = 35 }),
 		"walls_removed":        with(mustNew(t, TypeWallsRemoved, WallsRemoved{SceneID: crypt.ID, WallIDs: []string{door.ID}}), func(e *Envelope) { e.Seq = 36 }),
 		"drawing_removed":      with(mustNew(t, TypeDrawingRemoved, DrawingRef{DrawingID: ring.ID}), func(e *Envelope) { e.Seq = 34 }),
 		"ping_place_command":   mustNew(t, TypePingPlace, PingPlace{SceneID: crypt.ID, X: 640, Y: 480.5, Focus: true}),
@@ -407,14 +419,14 @@ func TestGolden(t *testing.T) {
 			case TypeTokenChanged:
 				data = &TokenChanged{}
 			case TypeTokenRemoved:
-				data = &TokenRef{}
+				data = &TokenRemoved{}
 			case TypeFogSet:
 				data = &FogSet{}
 			case TypeFogReveal, TypeFogHide:
 				data = &FogShape{}
 			case TypeFogChanged:
 				data = &FogChanged{}
-			case TypeCombatStart, TypeCombatEnd, TypeCombatNext, TypeCombatPrev:
+			case TypeCombatStart, TypeCombatEnd, TypeCombatNext, TypeCombatPrev, TypeFogForget:
 				data = &SceneRef{}
 			case TypeCombatAdd:
 				data = &CombatAdd{}
