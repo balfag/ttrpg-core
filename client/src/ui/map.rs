@@ -60,6 +60,8 @@ pub struct MapView {
     menu: Option<Menu>,
     /// The character whose sheet the map asked to show.
     pub open_sheet: Option<String>,
+    /// A world point the camera should centre on next frame.
+    pub look_at: Option<Pos2>,
     /// Choosing a picture for a token or the background.
     picker: Option<(Purpose, Picker)>,
     /// The folder pictures were last chosen from.
@@ -169,6 +171,10 @@ pub fn show(
     if let Some(at) = state.map.focus.take()
         && !gm
     {
+        view.camera.origin = at - (free.center() - rect.min) / view.camera.zoom;
+    }
+
+    if let Some(at) = view.look_at.take() {
         view.camera.origin = at - (free.center() - rect.min) / view.camera.zoom;
     }
 

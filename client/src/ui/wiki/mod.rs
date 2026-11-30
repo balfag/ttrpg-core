@@ -859,6 +859,31 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
         wiki.tag_hints(id, &typed)
     };
     let mut tag_act = None;
+    // What the editor needs for mentions: the names and the `@` answers.
+    let asking = wiki.mention.page.as_deref() == Some(id);
+    let mut env = editor::Env {
+        refs: wiki
+            .pages
+            .get(id)
+            .map(|p| p.refs.clone())
+            .unwrap_or_default(),
+        hits: if asking {
+            wiki.mention.hits.clone()
+        } else {
+            Vec::new()
+        },
+        hits_for: wiki.mention.shown.clone().filter(|_| asking),
+        ..Default::default()
+    };
+    let notice = wiki.notice_now();
+    let backlinks: Vec<(String, String)> = wiki
+        .pages
+        .get(id)
+        .and_then(|p| p.backlinks.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.id.clone(), tab_title(lang, Some(wiki), &r.id)))
+        .collect();
     let Some(p) = wiki.pages.get_mut(id) else {
         hint(ui, tr(lang, Key::WikiGone));
         return;
@@ -918,6 +943,13 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
                 fix = Some(Fix::Retry);
             }
         });
+    }
+    if let Some(key) = notice {
+        ui.label(
+            RichText::new(tr(lang, key))
+                .size(12.0)
+                .color(color::TEXT_MUTED),
+        );
     }
 
     // A centred column.
@@ -996,14 +1028,51 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
                 tag_row(ui, lang, id, &p.tags, &hints, &mut tag_act);
             });
             ui.add_space(14.0);
-            if editor::show(ui, lang, id, &mut p.blocks) {
+            if editor::show(ui, lang, id, &mut p.blocks, &mut env) {
                 changed = true;
+            }
+            // The pages that mention this one.
+            if !backlinks.is_empty() {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(inset);
+                    ui.label(
+                        RichText::new(tr(lang, Key::WikiBacklinks))
+                            .size(12.0)
+                            .color(color::TEXT_MUTED),
+                    );
+                });
+                for (pid, title) in &backlinks {
+                    ui.horizontal(|ui| {
+                        ui.add_space(inset);
+                        let link = ui
+                            .add(
+                                egui::Label::new(RichText::new(title).color(color::TEXT))
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if link.clicked() {
+                            open = Some(pid.clone());
+                        }
+                    });
+                }
+                ui.add_space(24.0);
             }
         },
     );
 
     if changed {
         wiki.edited(id);
+    }
+    match env.search {
+        Some(q) => wiki.ask_mentions(id, &q),
+        None => wiki.end_mentions(Some(id)),
+    }
+    if let Some((kind, target)) = env.follow {
+        wiki.follow(&kind, &target);
+    }
+    if let Some((formula, visibility)) = env.roll {
+        wiki.roll(id, &formula, &visibility);
     }
     match tag_act {
         Some(TagAct::Add(name)) => {

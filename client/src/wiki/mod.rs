@@ -2,6 +2,7 @@
 //! wiki API.
 
 pub mod doc;
+pub mod formula;
 pub mod inline;
 pub mod net;
 pub mod preview;

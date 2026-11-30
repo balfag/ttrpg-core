@@ -145,7 +145,9 @@ fn roll_at(s: &str, at: usize) -> Option<Piece> {
     let formula = &body[..end];
     let ok = !formula.trim().is_empty()
         && formula.chars().count() <= MAX_FORMULA
-        && !formula.contains(['\n', '[', ']']);
+        && !formula.contains(['\n', '[', ']'])
+        // A formula the server cannot roll stays text.
+        && super::formula::valid(formula);
     ok.then(|| Piece::Roll {
         formula: formula.trim().to_owned(),
         range: at..at + 2 + end + 2,
@@ -407,6 +409,35 @@ fn escape_text(out: &mut String, text: &str, code: bool) {
     }
 }
 
+/// The markup of a mention.
+pub fn mention(label: &str, kind: &str, id: &str) -> String {
+    format!("@[{}]({kind}:{id})", escape_label(label))
+}
+
+/// The markup with each mention's label from `name` (by kind and id), where
+/// it gives one; the rest is kept as typed.
+pub fn relabel(s: &str, name: impl Fn(&str, &str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for piece in parse(s) {
+        if let Piece::Mention {
+            kind,
+            id,
+            label,
+            range,
+            ..
+        } = &piece
+            && let Some(now) = name(kind, id).filter(|n| n != label && !n.is_empty())
+        {
+            out.push_str(&s[at..range.start]);
+            out.push_str(&mention(&now, kind, id));
+            at = range.end;
+        }
+    }
+    out.push_str(&s[at..]);
+    out
+}
+
 fn escape_label(label: &str) -> String {
     let mut out = String::new();
     for c in label.chars() {
@@ -626,6 +657,28 @@ mod tests {
         for s in ["[x](ftp://a)", "[x]", "@[x](page:nope)", "[[]]", "[[1d6"] {
             assert_eq!(plain(s), s, "{s}");
         }
+    }
+
+    #[test]
+    fn mentions_take_current_names_and_rolls_need_a_formula() {
+        let id = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+        let s = format!(
+            "К {} и [[2d6+3]], но [[огонь]]",
+            mention("Старое [имя]", "page", id)
+        );
+        let now = relabel(&s, |k, i| {
+            (k == "page" && i == id).then(|| "Новое".to_owned())
+        });
+        assert_eq!(
+            now,
+            format!("К @[Новое](page:{id}) и [[2d6+3]], но [[огонь]]")
+        );
+        assert_eq!(plain(&now), "К Новое и 2d6+3, но [[огонь]]");
+        let rolls = parse(&now)
+            .into_iter()
+            .filter(|p| matches!(p, Piece::Roll { .. }))
+            .count();
+        assert_eq!(rolls, 1);
     }
 
     #[test]

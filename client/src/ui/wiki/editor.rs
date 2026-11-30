@@ -19,6 +19,7 @@ use crate::i18n::{Key as T, Lang, tr};
 use crate::theme::{color, family};
 use crate::wiki::doc::{Block, Cell, DEFAULT_EMOJI, Item, ListKind, Node};
 use crate::wiki::inline::{self, Piece};
+use crate::wiki::net::{MentionHit, RefInfo};
 
 /// Room left of a block for its "+" and "⋮⋮"; blocks inside others have
 /// only the "⋮⋮".
@@ -44,6 +45,46 @@ fn focus_id(page_id: &str) -> Id {
     Id::unique(("wiki-focus", page_id))
 }
 
+/// What the editor needs from the wiki and tells it, about mentions and
+/// rolls.
+#[derive(Debug, Default)]
+pub struct Env {
+    /// Mentioned objects by "kind:id", as the server named them.
+    pub refs: std::collections::HashMap<String, RefInfo>,
+    /// The `@` menu's last answer, and the query it is for.
+    pub hits: Vec<MentionHit>,
+    pub hits_for: Option<String>,
+    /// Out: what is typed after `@`, while its menu is open.
+    pub search: Option<String>,
+    /// Out: a mention clicked, as kind and id.
+    pub follow: Option<(String, String)>,
+    /// Out: a roll clicked, as formula and visibility.
+    pub roll: Option<(String, String)>,
+}
+
+impl Env {
+    fn gone(&self) -> std::collections::HashSet<String> {
+        self.refs
+            .iter()
+            .filter(|(_, r)| !r.exists)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+}
+
+/// The `@` menu of a block: where its `@` is, and the highlighted entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mention {
+    key: u64,
+    /// The byte of the `@`.
+    start: usize,
+    selected: usize,
+    rect: Option<Rect>,
+}
+
+/// The longest text after `@` the menu searches for.
+const MAX_MENTION_QUERY: usize = 40;
+
 /// The "/" menu of a block: which block, and the highlighted entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Slash {
@@ -61,6 +102,10 @@ struct Editor {
     next: Option<Focus>,
     changed: bool,
     slash: Option<Slash>,
+    mention: Option<Mention>,
+    env: Env,
+    /// Mentions whose objects are gone, by "kind:id".
+    gone: Arc<std::collections::HashSet<String>>,
     /// How many lists of blocks deep the drawing is: 1 is the page's.
     depth: usize,
 }
@@ -71,16 +116,26 @@ impl Editor {
     }
 }
 
-/// Draws and edits the blocks; whether anything changed.
-pub fn show(ui: &mut Ui, lang: Lang, page_id: &str, blocks: &mut Vec<Node>) -> bool {
+/// Draws and edits the blocks; whether anything changed. `env` carries
+/// mentions and rolls both ways.
+pub fn show(ui: &mut Ui, lang: Lang, page_id: &str, blocks: &mut Vec<Node>, env: &mut Env) -> bool {
     let fid = focus_id(page_id);
     let sid = Id::unique(("wiki-slash", page_id));
+    let mid = Id::unique(("wiki-mention", page_id));
+    let gone = Arc::new(env.gone());
+    // The outputs are this frame's only.
+    env.search = None;
+    env.follow = None;
+    env.roll = None;
     let mut ed = Editor {
         lang,
         focus: ui.data_mut(|d| d.remove_temp::<Focus>(fid)),
         next: None,
         changed: false,
         slash: ui.data(|d| d.get_temp::<Slash>(sid)),
+        mention: ui.data(|d| d.get_temp::<Mention>(mid)),
+        env: std::mem::take(env),
+        gone,
         depth: 0,
     };
     if blocks.is_empty() {
@@ -117,6 +172,15 @@ pub fn show(ui: &mut Ui, lang: Lang, page_id: &str, blocks: &mut Vec<Node>) -> b
             d.remove::<Slash>(sid);
         }
     });
+    ui.data_mut(|d| match ed.mention {
+        Some(m) => {
+            d.insert_temp(mid, m);
+        }
+        None => {
+            d.remove::<Mention>(mid);
+        }
+    });
+    *env = ed.env;
     ed.changed
 }
 
@@ -942,6 +1006,205 @@ struct Line {
     event: Option<Event>,
 }
 
+/// The `@` menu under a line: what it finds for the text after `@`, picked
+/// with the arrows and Enter or a click.
+fn mention_menu(
+    ui: &Ui,
+    ed: &mut Editor,
+    key: u64,
+    text: &mut String,
+    caret: Option<usize>,
+    response: &Response,
+    keys: Option<(bool, bool, bool, bool)>,
+) {
+    let Some(mut m) = ed.mention.filter(|m| m.key == key) else {
+        return;
+    };
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let in_menu = m.rect.zip(pointer).is_some_and(|(r, p)| r.contains(p));
+    let clicked = ui.input(|i| i.pointer.any_pressed());
+    // The query: from after `@` to the caret, on one line.
+    let query = caret
+        .filter(|c| *c > m.start && text.get(m.start..m.start + 1) == Some("@"))
+        .and_then(|c| text.get(m.start + 1..c))
+        .filter(|q| !q.contains('\n') && q.chars().count() <= MAX_MENTION_QUERY)
+        .map(str::to_owned);
+    let (up, down, enter, escape) = keys.unwrap_or_default();
+    let lost = !response.has_focus() && !in_menu && (response.lost_focus() || clicked);
+    let Some(query) = query.filter(|_| !escape && !lost) else {
+        ed.mention = None;
+        return;
+    };
+    ed.env.search = Some(query.clone());
+    let hits = ed.env.hits.clone();
+    let fresh = ed.env.hits_for.as_deref() == Some(query.trim());
+    m.selected = m.selected.min(hits.len().saturating_sub(1));
+    if up {
+        m.selected = m.selected.saturating_sub(1);
+    }
+    if down {
+        m.selected = (m.selected + 1).min(hits.len().saturating_sub(1));
+    }
+    let mut chosen = enter.then(|| hits.get(m.selected).cloned()).flatten();
+    let lang = ed.lang;
+    let shown = egui::Popup::from_response(response)
+        .id(Id::unique(("wiki-mention-menu", key)))
+        .open(true)
+        .align(RectAlign::BOTTOM_START)
+        .close_behavior(PopupCloseBehavior::IgnoreClicks)
+        .width(300.0)
+        .show(|ui| {
+            if hits.is_empty() {
+                let note = if fresh {
+                    tr(lang, T::WikiMentionNothing)
+                } else {
+                    tr(lang, T::WikiLoading)
+                };
+                ui.label(RichText::new(note).color(color::TEXT_MUTED));
+            }
+            for (i, h) in hits.iter().enumerate() {
+                let (icon, kind) = match h.kind.as_str() {
+                    "scene" => ("🗺", T::WikiMentionScene),
+                    "token" => ("⬤", T::WikiMentionToken),
+                    _ => ("📄", T::WikiMentionPage),
+                };
+                let detail = if h.detail.is_empty() {
+                    tr(lang, kind).to_owned()
+                } else {
+                    h.detail.clone()
+                };
+                let mut job = LayoutJob::default();
+                job.append(
+                    &format!("{icon}  {}", h.label),
+                    0.0,
+                    TextFormat {
+                        font_id: FontId::new(14.0, FontFamily::Proportional),
+                        color: color::TEXT,
+                        ..Default::default()
+                    },
+                );
+                job.append(
+                    &format!("   {detail}"),
+                    0.0,
+                    TextFormat {
+                        font_id: FontId::new(12.0, FontFamily::Proportional),
+                        color: color::TEXT_MUTED,
+                        ..Default::default()
+                    },
+                );
+                let b = ui.add(
+                    egui::Button::selectable(i == m.selected, job)
+                        .min_size(vec2(ui.available_width(), 26.0)),
+                );
+                if b.clicked() {
+                    chosen = Some(h.clone());
+                }
+            }
+        });
+    m.rect = shown.map(|s| s.response.rect);
+    ed.mention = Some(m);
+    let (Some(hit), Some(end)) = (chosen, caret) else {
+        return;
+    };
+    // `@query` becomes the mention and a space to write on.
+    let markup = format!("{} ", inline::mention(&hit.label, &hit.kind, &hit.id));
+    text.replace_range(m.start..end, &markup);
+    let at = text[..m.start + markup.len()].chars().count();
+    ed.go(key, at);
+    ed.changed = true;
+    ed.mention = None;
+}
+
+/// A click on a mention follows it; on a roll, rolls it for the GM. A
+/// right click on a roll offers to roll it openly or blind. A line being
+/// edited takes clicks as caret moves.
+fn clicks(
+    ed: &mut Editor,
+    text: &str,
+    galley: &Galley,
+    galley_pos: egui::Pos2,
+    response: &Response,
+    editing: bool,
+) {
+    let pressed = if response.clicked() && !editing {
+        Some(false)
+    } else if response.secondary_clicked() {
+        Some(true)
+    } else {
+        None
+    };
+    if let Some(secondary) = pressed
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let chars = galley.cursor_from_pos(pos - galley_pos).index.0;
+        let byte = byte_at(text, chars);
+        let piece = inline::parse(text)
+            .into_iter()
+            .find(|p| p.range().contains(&byte));
+        let menu_id = response.id.with("roll-menu");
+        match piece {
+            Some(Piece::Mention { kind, id, .. }) if !secondary => {
+                ed.env.follow = Some((kind, id));
+            }
+            Some(Piece::Roll { formula, .. }) => {
+                if secondary {
+                    response.ctx.data_mut(|d| d.insert_temp(menu_id, formula));
+                } else {
+                    ed.env.roll = Some((formula, "gm".into()));
+                }
+            }
+            _ if secondary => response.ctx.data_mut(|d| d.remove::<String>(menu_id)),
+            _ => {}
+        }
+    }
+    // Hovering a mention or a roll says what a click does.
+    if let Some(pos) = response.hover_pos().filter(|_| !editing) {
+        let chars = galley.cursor_from_pos(pos - galley_pos).index.0;
+        let byte = byte_at(text, chars);
+        let hint = match inline::parse(text)
+            .into_iter()
+            .find(|p| p.range().contains(&byte))
+        {
+            Some(Piece::Mention { kind, id, .. }) => {
+                response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                ed.gone
+                    .contains(&format!("{kind}:{id}"))
+                    .then(|| tr(ed.lang, T::WikiMentionDeleted))
+            }
+            Some(Piece::Roll { .. }) => {
+                response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                Some(tr(ed.lang, T::WikiRollHint))
+            }
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            response.clone().on_hover_text_at_pointer(hint);
+        }
+    }
+    let menu_id = response.id.with("roll-menu");
+    let formula: Option<String> = response.ctx.data(|d| d.get_temp(menu_id));
+    let lang = ed.lang;
+    let mut picked = None;
+    response.context_menu(|ui| {
+        let Some(f) = &formula else {
+            ui.close();
+            return;
+        };
+        ui.label(RichText::new(format!("🎲 {f}")).color(color::TEXT_MUTED));
+        if ui.button(tr(lang, T::WikiRollOpen)).clicked() {
+            picked = Some((f.clone(), "public".to_owned()));
+            ui.close();
+        }
+        if ui.button(tr(lang, T::WikiRollBlind)).clicked() {
+            picked = Some((f.clone(), "blind".to_owned()));
+            ui.close();
+        }
+    });
+    if picked.is_some() {
+        ed.env.roll = picked;
+    }
+}
+
 /// What a text block's keys mean for its list.
 fn line_act(event: Option<Event>, text: &mut String) -> Option<Act> {
     match event? {
@@ -989,6 +1252,18 @@ fn text_line(
     let id = Id::unique(("wiki-text", key));
     take_focus(ui, ed, key, id, text);
     let focused = ui.memory(|m| m.has_focus(id));
+    // The open `@` menu takes the arrows, Enter and Escape from the text.
+    let menu_keys = (focused && ed.mention.is_some_and(|m| m.key == key)).then(|| {
+        ui.input_mut(|i| {
+            let none = Modifiers::NONE;
+            (
+                i.consume_key(none, Key::ArrowUp),
+                i.consume_key(none, Key::ArrowDown),
+                i.consume_key(none, Key::Enter) | i.consume_key(none, Key::Tab),
+                i.consume_key(none, Key::Escape),
+            )
+        })
+    });
     let before = TextEditState::load(ui.ctx(), id)
         .and_then(|s| s.cursor.char_range())
         .filter(|_| focused);
@@ -1012,8 +1287,9 @@ fn text_line(
     // egui counts a Backspace with nothing to delete as a change.
     let old = back.then(|| text.clone());
     let base = font.clone();
+    let gone = ed.gone.clone();
     let mut layouter = move |ui: &Ui, buf: &dyn TextBuffer, wrap: f32| -> Arc<Galley> {
-        let mut job = styled(buf.as_str(), &base, focused, muted);
+        let mut job = styled(buf.as_str(), &base, focused, muted, &gone);
         job.wrap.max_width = wrap;
         ui.fonts_mut(|f| f.layout_job(job))
     };
@@ -1032,6 +1308,31 @@ fn text_line(
     let changed = response.changed() && old.as_ref().is_none_or(|o| o != text);
     if changed {
         ed.changed = true;
+    }
+    let caret_byte = out
+        .cursor_range
+        .map(|r| byte_at(text, r.primary.index.0.min(text.chars().count())));
+    // `@` typed at a word's start opens the menu.
+    if changed
+        && let Some(at) = caret_byte
+        && at > 0
+        && text[..at].ends_with('@')
+        && text[..at - 1]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace)
+    {
+        ed.mention = Some(Mention {
+            key,
+            start: at - 1,
+            selected: 0,
+            rect: None,
+        });
+    }
+    if ed.mention.is_some_and(|m| m.key == key) {
+        mention_menu(ui, ed, key, text, caret_byte, &response, menu_keys);
+    } else {
+        clicks(ed, text, &out.galley, out.galley_pos, &response, focused);
     }
     let event = if enter {
         let at = out
@@ -1073,7 +1374,13 @@ fn byte_at(s: &str, chars: usize) -> usize {
 
 /// The layout of markup: marks drawn, delimiters faint while editing and
 /// hidden otherwise.
-pub fn styled(text: &str, base: &FontId, editing: bool, muted: bool) -> LayoutJob {
+pub fn styled(
+    text: &str,
+    base: &FontId,
+    editing: bool,
+    muted: bool,
+    gone: &std::collections::HashSet<String>,
+) -> LayoutJob {
     let ink = if muted {
         color::TEXT_MUTED
     } else {
@@ -1097,7 +1404,7 @@ pub fn styled(text: &str, base: &FontId, editing: bool, muted: bool) -> LayoutJo
         }
     } else {
         TextFormat {
-            font_id: FontId::new(0.5, base.family.clone()),
+            font_id: FontId::new(0.05, base.family.clone()),
             color: Color32::TRANSPARENT,
             ..Default::default()
         }
@@ -1139,8 +1446,29 @@ pub fn styled(text: &str, base: &FontId, editing: bool, muted: bool) -> LayoutJo
             }
             Piece::Marker { range } => job.append(&text[range.clone()], 0.0, faint.clone()),
             Piece::Break { range } => job.append(&text[range.clone()], 0.0, normal.clone()),
-            Piece::Mention { range, shown, .. } => {
-                job.append(&text[shown.clone()], 0.0, chip.clone());
+            Piece::Mention {
+                range,
+                shown,
+                kind,
+                id,
+                ..
+            } => {
+                // "@" and the label as a chip; "[" and "](kind:id)" faint.
+                let f = if gone.contains(&format!("{kind}:{id}")) {
+                    TextFormat {
+                        color: color::TEXT_MUTED,
+                        strikethrough: Stroke::new(1.0, color::TEXT_MUTED),
+                        ..chip.clone()
+                    }
+                } else {
+                    TextFormat {
+                        color: color::TEXT,
+                        ..chip.clone()
+                    }
+                };
+                job.append(&text[shown.start..shown.start + 1], 0.0, f.clone());
+                job.append(&text[shown.start + 1..shown.start + 2], 0.0, faint.clone());
+                job.append(&text[shown.start + 2..shown.end], 0.0, f);
                 job.append(&text[shown.end..range.end], 0.0, faint.clone());
             }
             Piece::Roll { range, .. } => {
@@ -1442,6 +1770,9 @@ mod tests {
             next: None,
             changed: false,
             slash: None,
+            mention: None,
+            env: Env::default(),
+            gone: Default::default(),
             depth: 1,
         }
     }
@@ -1565,7 +1896,7 @@ mod tests {
     #[test]
     fn markup_is_hidden_unless_editing() {
         let font = FontId::new(15.0, FontFamily::Proportional);
-        let job = styled("a **b**", &font, false, false);
+        let job = styled("a **b**", &font, false, false, &Default::default());
         let hidden: Vec<&str> = job
             .sections
             .iter()
@@ -1573,7 +1904,7 @@ mod tests {
             .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
             .collect();
         assert_eq!(hidden, ["**", "**"]);
-        let editing = styled("a **b**", &font, true, false);
+        let editing = styled("a **b**", &font, true, false, &Default::default());
         assert!(
             editing
                 .sections
@@ -1592,10 +1923,74 @@ mod tests {
         };
         let mut changed = false;
         let mut out = ctx.run_ui(input, |ui| {
-            changed |= show(ui, Lang::Ru, "p", blocks);
+            changed |= show(ui, Lang::Ru, "p", blocks, &mut Env::default());
         });
         out.textures_delta.clear();
         changed
+    }
+
+    fn frame_env(
+        ctx: &egui::Context,
+        blocks: &mut Vec<Node>,
+        env: &mut Env,
+        events: Vec<egui::Event>,
+    ) -> bool {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let mut changed = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            changed |= show(ui, Lang::Ru, "p", blocks, env);
+        });
+        out.textures_delta.clear();
+        changed
+    }
+
+    #[test]
+    fn at_finds_and_inserts_a_mention() {
+        let ctx = egui::Context::default();
+        let mut blocks = vec![para("Встреча с ")];
+        let mut env = Env::default();
+        frame_env(&ctx, &mut blocks, &mut env, vec![]);
+        focus(
+            &ctx,
+            "p",
+            Focus {
+                key: blocks[0].key,
+                at: usize::MAX,
+            },
+        );
+        frame_env(&ctx, &mut blocks, &mut env, vec![]);
+        frame_env(&ctx, &mut blocks, &mut env, vec![]);
+        frame_env(&ctx, &mut blocks, &mut env, vec![text("@")]);
+        frame_env(&ctx, &mut blocks, &mut env, vec![text("ба")]);
+        frame_env(&ctx, &mut blocks, &mut env, vec![]);
+        assert_eq!(env.search.as_deref(), Some("ба"));
+        // The answer comes; Enter takes the first hit.
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        env.hits = vec![MentionHit {
+            kind: "token".into(),
+            id: id.into(),
+            label: "Барон".into(),
+            detail: String::new(),
+        }];
+        env.hits_for = Some("ба".into());
+        frame_env(&ctx, &mut blocks, &mut env, vec![]);
+        frame_env(
+            &ctx,
+            &mut blocks,
+            &mut env,
+            vec![key(Key::Enter, Modifiers::NONE)],
+        );
+        frame_env(&ctx, &mut blocks, &mut env, vec![]);
+        assert_eq!(texts(&blocks), [format!("Встреча с @[Барон](token:{id}) ")]);
+        assert_eq!(env.search, None, "the menu closed");
+        // An `@` inside a word is just a letter.
+        frame_env(&ctx, &mut blocks, &mut env, vec![text("a@b")]);
+        frame_env(&ctx, &mut blocks, &mut env, vec![]);
+        assert_eq!(env.search, None);
     }
 
     fn key(key: Key, modifiers: Modifiers) -> egui::Event {

@@ -2,8 +2,10 @@
 //! with sample pages, so the screens can be seen and tried without a server.
 
 use super::doc::{self, Block, Item, ListKind, Node};
+use super::inline;
 use super::net::{
-    Call, Hit, Page, PageRef, Reply, Segment, Start, Tag, TagCount, Template, TrashItem, TreeNode,
+    Call, Hit, MentionHit, Page, PageRef, RefInfo, Reply, Segment, Start, Tag, TagCount, Template,
+    TrashItem, TreeNode,
 };
 
 struct Stored {
@@ -89,6 +91,15 @@ impl Fake {
                 }),
             ],
         );
+        // A mention and a roll, so the preview shows both.
+        if let Some(s) = fake.pages.iter_mut().find(|s| s.page.id == world) {
+            let mut blocks = doc::from_json(&s.page.content).unwrap_or_default();
+            blocks.push(para(&format!(
+                "Герои встречаются в {} — драка там идёт на [[1d20+2]].",
+                inline::mention("Таверна «Пьяный гусь»", "page", &tavern)
+            )));
+            s.page.content = doc::to_json(&blocks);
+        }
         fake.add(
             None,
             "Персонажи",
@@ -131,7 +142,7 @@ impl Fake {
         icon: &str,
         content: serde_json::Value,
     ) -> String {
-        let id = self.id("PREVIEW");
+        let id = self.id("PAGE");
         let position = self
             .live()
             .filter(|s| s.page.parent_id.as_deref() == parent)
@@ -148,6 +159,7 @@ impl Fake {
                 cover_asset_id: None,
                 content,
                 tags: Vec::new(),
+                refs: Default::default(),
                 path: Vec::new(),
                 version: 1,
                 updated_at: now(),
@@ -160,7 +172,7 @@ impl Fake {
 
     fn id(&mut self, prefix: &str) -> String {
         self.next += 1;
-        // Shaped like a ULID: 26 characters.
+        // Shaped like a ULID: 26 characters of its alphabet.
         format!("{prefix:A<7}{:019}", self.next)
     }
 
@@ -316,9 +328,50 @@ impl Fake {
         }
     }
 
+    /// The current names of what a page mentions: pages by their titles;
+    /// the preview's other objects as they were written.
+    fn refs(&self, id: &str) -> std::collections::HashMap<String, RefInfo> {
+        let mut out = std::collections::HashMap::new();
+        let Some(s) = self.pages.iter().find(|s| s.page.id == id) else {
+            return out;
+        };
+        let Ok(mut blocks) = doc::from_json(&s.page.content) else {
+            return out;
+        };
+        doc::each_text(&mut blocks, &mut |t| {
+            for piece in inline::parse(t) {
+                if let inline::Piece::Mention {
+                    kind, id, label, ..
+                } = piece
+                {
+                    let info = if kind == "page" {
+                        match self.live().find(|p| p.page.id == id) {
+                            Some(p) => RefInfo {
+                                label: p.page.title.clone(),
+                                exists: true,
+                            },
+                            None => RefInfo {
+                                label: String::new(),
+                                exists: false,
+                            },
+                        }
+                    } else {
+                        RefInfo {
+                            label,
+                            exists: true,
+                        }
+                    };
+                    out.insert(format!("{kind}:{id}"), info);
+                }
+            }
+        });
+        out
+    }
+
     fn page(&self, id: &str) -> Option<Box<Page>> {
         let s = self.live().find(|s| s.page.id == id)?;
         let mut page = s.page.clone();
+        page.refs = self.refs(id);
         page.path = self.path(&page);
         Some(Box::new(page))
     }
@@ -381,7 +434,12 @@ impl Fake {
                 s.page.icon = save.icon;
                 s.page.content = save.content;
                 let version = s.page.version;
-                vec![Reply::Saved { page_id, version }]
+                let refs = self.refs(&page_id);
+                vec![Reply::Saved {
+                    page_id,
+                    version,
+                    refs,
+                }]
             }
             Call::Move {
                 page_id,
@@ -466,6 +524,58 @@ impl Fake {
                     seq,
                     hits,
                 }]
+            }
+            Call::Mentions { query, seq, .. } => {
+                let q = query.to_lowercase();
+                let hits = self
+                    .live()
+                    .filter(|s| s.page.title.to_lowercase().contains(&q))
+                    .take(20)
+                    .map(|s| MentionHit {
+                        kind: "page".into(),
+                        id: s.page.id.clone(),
+                        label: s.page.title.clone(),
+                        detail: self
+                            .path(&s.page)
+                            .into_iter()
+                            .map(|r| r.title)
+                            .collect::<Vec<_>>()
+                            .join(" / "),
+                    })
+                    .collect();
+                vec![Reply::MentionsFound { seq, hits }]
+            }
+            Call::Backlinks { page_id } => {
+                let needle = format!("(page:{page_id})");
+                let mut pages: Vec<PageRef> = self
+                    .live()
+                    .filter(|s| {
+                        s.page.id != page_id && s.page.content.to_string().contains(&needle)
+                    })
+                    .map(|s| PageRef {
+                        id: s.page.id.clone(),
+                        title: s.page.title.clone(),
+                        icon: s.page.icon.clone(),
+                    })
+                    .collect();
+                // Stored content is JSON: a mention is its own node there.
+                let attr = format!("\"id\":\"{page_id}\"");
+                pages.extend(
+                    self.live()
+                        .filter(|s| {
+                            s.page.id != page_id
+                                && s.page.content.to_string().contains(&attr)
+                                && !pages.iter().any(|p| p.id == s.page.id)
+                        })
+                        .map(|s| PageRef {
+                            id: s.page.id.clone(),
+                            title: s.page.title.clone(),
+                            icon: s.page.icon.clone(),
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                pages.sort_by_key(|p| p.title.to_lowercase());
+                vec![Reply::Backlinks { page_id, pages }]
             }
             Call::SetTags { page_id, names, .. } => {
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();

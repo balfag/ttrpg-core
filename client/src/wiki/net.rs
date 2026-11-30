@@ -1,6 +1,8 @@
 //! The wiki's requests to the server (docs/architecture/protocol.md, "Вики"),
 //! run on the backend worker.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +33,27 @@ pub struct PageRef {
     pub title: String,
     #[serde(default)]
     pub icon: String,
+}
+
+/// The current name of an object a page mentions; gone ones keep `label`
+/// empty and `exists` false.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RefInfo {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub exists: bool,
+}
+
+/// What `@` finds: a page, a scene or a token.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MentionHit {
+    pub kind: String,
+    pub id: String,
+    pub label: String,
+    /// "фишка · <сцена>" and the like.
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// A tag on a page.
@@ -91,6 +114,9 @@ pub struct Page {
     pub content: Value,
     #[serde(default)]
     pub tags: Vec<Tag>,
+    /// Mentioned objects by "kind:id".
+    #[serde(default)]
+    pub refs: HashMap<String, RefInfo>,
     #[serde(default)]
     pub path: Vec<PageRef>,
     pub version: i64,
@@ -194,6 +220,16 @@ pub enum Call {
         tag_id: Option<String>,
         seq: u64,
     },
+    /// Pages, scenes and tokens for the `@` menu.
+    Mentions {
+        campaign_id: String,
+        query: String,
+        seq: u64,
+    },
+    /// The pages that mention a page.
+    Backlinks {
+        page_id: String,
+    },
     /// The page's tags become `names`; new names make new tags.
     SetTags {
         campaign_id: String,
@@ -245,6 +281,7 @@ pub enum Reply {
     Saved {
         page_id: String,
         version: i64,
+        refs: HashMap<String, RefInfo>,
     },
     /// The page was saved elsewhere since it was opened.
     Conflict {
@@ -258,6 +295,14 @@ pub enum Reply {
         campaign_id: String,
         seq: u64,
         hits: Vec<Hit>,
+    },
+    MentionsFound {
+        seq: u64,
+        hits: Vec<MentionHit>,
+    },
+    Backlinks {
+        page_id: String,
+        pages: Vec<PageRef>,
     },
     /// The page's tags as the server stored them.
     Tagged {
@@ -390,6 +435,7 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
                 Ok(v) => vec![Reply::Saved {
                     page_id,
                     version: v["version"].as_i64().unwrap_or(save.version + 1),
+                    refs: serde_json::from_value(v["refs"].clone()).unwrap_or_default(),
                 }],
                 Err(err) if status(&err) == Some(409) => vec![Reply::Conflict { page_id }],
                 Err(err) if status(&err) == Some(404) => vec![Reply::Missing { page_id }],
@@ -457,6 +503,34 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
                     seq,
                     hits,
                 }],
+                Err(err) => vec![failed(err, None)],
+            }
+        }
+        Call::Mentions {
+            campaign_id,
+            query,
+            seq,
+        } => {
+            let path = format!(
+                "/api/campaigns/{campaign_id}/wiki/mention-search?q={}",
+                encode(&query)
+            );
+            match api
+                .json("GET", &path, None)
+                .and_then(|v| Ok(serde_json::from_value::<Vec<MentionHit>>(v)?))
+            {
+                Ok(hits) => vec![Reply::MentionsFound { seq, hits }],
+                Err(err) => vec![failed(err, None)],
+            }
+        }
+        Call::Backlinks { page_id } => {
+            match api
+                .json("GET", &format!("/api/wiki/pages/{page_id}/backlinks"), None)
+                .and_then(|v| Ok(serde_json::from_value::<Vec<PageRef>>(v)?))
+            {
+                Ok(pages) => vec![Reply::Backlinks { page_id, pages }],
+                // A page deleted meanwhile has none to show.
+                Err(err) if status(&err) == Some(404) => vec![],
                 Err(err) => vec![failed(err, None)],
             }
         }
