@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, CornerRadius, Frame, Margin, Rect, RichText, Stroke, Ui, vec2};
+use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 
 use crate::api::{Character, ChatAction, ChatMessage};
 use crate::i18n::{Key, Lang, tr};
@@ -14,16 +14,14 @@ use crate::live::Player;
 use crate::system::dice::DiceSource;
 use crate::system::engine::{Engine, Values};
 use crate::system::package::{FieldType, Manifest, Value};
-use crate::theme::{color, family, size};
-use crate::ui::play::{self, HostAction, HostView, Link, LiveState};
+use crate::theme::{color, family};
+use crate::ui::play::{self, HostAction};
 use crate::ui::sheet::{self, caption};
 use crate::ui::systems::SystemsView;
 use crate::ui::widgets;
 
 /// Pause after the last edit before a character is saved.
 const SAVE_DELAY: Duration = Duration::from_millis(700);
-pub const PANEL_WIDTH: f32 = 420.0;
-pub const CHAT_HEIGHT: f32 = 260.0;
 /// The field that names a character, if a package has it.
 const NAME_FIELD: &str = "name";
 const MAX_NAME: usize = 100;
@@ -261,7 +259,6 @@ pub fn valid_name(name: &str) -> Option<String> {
     (!name.is_empty() && name.chars().count() <= MAX_NAME).then(|| name.to_owned())
 }
 
-/// Draws the panel along the right edge of `area`.
 /// What the panel asked for this frame.
 #[derive(Debug, Default)]
 pub struct PanelOut {
@@ -269,75 +266,8 @@ pub struct PanelOut {
     pub host: Option<HostAction>,
 }
 
-pub fn show(
-    ui: &mut Ui,
-    lang: Lang,
-    table: &mut Table,
-    systems: &SystemsView,
-    area: Rect,
-    host: &mut HostView,
-    mut live: Option<&mut LiveState>,
-) -> PanelOut {
-    let rect = Rect::from_min_max(
-        egui::pos2(
-            area.right() - size::GUTTER - PANEL_WIDTH,
-            area.top() + size::GUTTER,
-        ),
-        egui::pos2(area.right() - size::GUTTER, area.bottom() - size::GUTTER),
-    );
-    let mut out = PanelOut::default();
-    let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    Frame::NONE
-        .fill(color::BG)
-        .stroke(Stroke::new(1.0, color::BORDER))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
-        .show(&mut panel, |ui| {
-            ui.set_min_size(ui.available_size());
-            let inner = ui.max_rect();
-            let chat_rect = Rect::from_min_max(
-                egui::pos2(inner.left(), inner.bottom() - CHAT_HEIGHT),
-                inner.max,
-            );
-            let top_rect =
-                Rect::from_min_max(inner.min, egui::pos2(inner.right(), chat_rect.top() - 12.0));
-            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(top_rect));
-            top.set_clip_rect(top_rect.intersect(ui.clip_rect()));
-            out.host = play::host_card(&mut top, lang, host, &table.campaign_id, live.as_deref());
-            top.add_space(10.0);
-            let players: Vec<Player> = live
-                .as_deref()
-                .map(|l| {
-                    l.players
-                        .iter()
-                        .filter(|p| p.role != "gm")
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            let can_place = live
-                .as_deref()
-                .is_some_and(|l| l.link == Link::Online && l.map.scene.is_some());
-            out.table = characters(&mut top, lang, table, systems, &players, can_place);
-            let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
-            let names = live.as_ref().map(|l| l.names()).unwrap_or_default();
-            let input = live
-                .as_deref_mut()
-                .filter(|l| l.link == Link::Online)
-                .map(|l| &mut l.input);
-            if chat(&mut chat_ui, lang, &table.chat, &names, input)
-                && let Some(l) = live
-            {
-                l.send_input();
-            }
-        });
-    if let Some(wait) = table.roster.save_wait() {
-        ui.ctx().request_repaint_after(wait);
-    }
-    out
-}
-
-fn characters(
+/// The campaign's system and characters, and the sheet of the selected one.
+pub fn characters(
     ui: &mut Ui,
     lang: Lang,
     table: &mut Table,
@@ -583,8 +513,8 @@ pub fn chat(
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
+            // The panel's tab names it.
             ui.set_min_size(ui.available_size());
-            ui.label(caption(tr(lang, Key::TableChat)));
             if let Some(line) = input {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     let edit = ui.add(

@@ -41,7 +41,6 @@ pub struct MapView {
     /// The world point at the centre of the visible map.
     pub centre: Pos2,
     new_scene: String,
-    scenes_folded: bool,
     /// Edits of the panels, kept until they are sent.
     scene_name: Edit,
     /// Scene id, the stored cell size and the one in the field.
@@ -136,21 +135,10 @@ pub fn show(
             widgets::empty_state(ui, free, tr(lang, key));
         }
         camera_input(ui, view, &response, rect, true);
-        if gm {
-            scene_panel(ui, lang, view, state, free);
-        }
         return;
     };
     if view.fitted.as_deref() != Some(scene.id.as_str()) {
-        // Leave room for the GM's panels on the left and the tracker on the right.
-        let left = if gm { PANEL_WIDTH } else { 0.0 };
-        let tracker = state.map.showing_active() && (gm || state.map.combat().is_some());
-        let right = if tracker { PANEL_WIDTH } else { 0.0 };
-        let room = Rect::from_min_max(
-            pos2(free.left() + left, free.top()),
-            pos2(free.right() - right, free.bottom()),
-        );
-        fit(&mut view.camera, rect, room, &scene);
+        fit(&mut view.camera, rect, free, &scene);
         view.fitted = Some(scene.id.clone());
         view.selected = None;
         view.drag = None;
@@ -216,25 +204,47 @@ pub fn show(
     } else {
         view.picked_drawing = None;
     }
-    if state.map.showing_active() {
-        crate::ui::combat::show(
-            ui,
-            lang,
-            &mut view.tracker,
-            state,
-            free,
-            &scene,
-            gm,
-            &mut view.selected,
-        );
+    if gm && let Some(token) = view.selected.as_ref().and_then(|id| scene.token(id)) {
+        let token = token.clone();
+        token_panel(ui, lang, view, state, free, free.top(), &token);
     }
-    if gm {
-        let below = scene_panel(ui, lang, view, state, free);
-        if let Some(token) = view.selected.as_ref().and_then(|id| scene.token(id)) {
-            let token = token.clone();
-            token_panel(ui, lang, view, state, free, below, &token);
-        }
-    }
+}
+
+/// The initiative tracker panel: it follows the scene the players see.
+pub fn combat_panel(
+    ui: &mut Ui,
+    lang: Lang,
+    view: &mut MapView,
+    live: Option<&mut LiveState>,
+    gm: bool,
+) {
+    let Some(state) = live else {
+        crate::ui::workspace::hint(ui, tr(lang, Key::MapNeedsGame));
+        return;
+    };
+    let scene = state
+        .map
+        .scene
+        .clone()
+        .filter(|_| state.map.showing_active());
+    let Some(scene) = scene else {
+        let key = if gm {
+            Key::CombatOtherScene
+        } else {
+            Key::MapNotShown
+        };
+        crate::ui::workspace::hint(ui, tr(lang, key));
+        return;
+    };
+    crate::ui::combat::show(
+        ui,
+        lang,
+        &mut view.tracker,
+        state,
+        &scene,
+        gm,
+        &mut view.selected,
+    );
 }
 
 /// Puts the whole scene in view, centred in the free area.
@@ -688,35 +698,12 @@ fn finish_uploads(lang: Lang, state: &mut LiveState) {
     }
 }
 
-/// A caption with a count that folds the panel; returns whether it is folded.
-fn fold_header(ui: &mut Ui, title: &str, count: &str, folded: &mut bool) -> bool {
-    let header = ui
-        .horizontal(|ui| {
-            ui.label(caption(title));
-            ui.label(
-                RichText::new(format!("· {count}"))
-                    .small()
-                    .color(color::TEXT_MUTED),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let arrow = if *folded { "▸" } else { "▾" };
-                ui.label(RichText::new(arrow).color(color::TEXT_MUTED));
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if header.clicked() {
-        *folded = !*folded;
-    }
-    *folded
-}
-
 /// A floating card at the top-left of the free area; returns its rect.
 pub fn floating(ui: &mut Ui, id: &str, top_left: Pos2, add: impl FnOnce(&mut Ui)) -> Rect {
     let area = egui::Area::new(egui::Id::unique(id))
         .order(egui::Order::Middle)
         .fixed_pos(top_left)
+        .constrain_to(ui.max_rect())
         .show(ui.ctx(), |ui| {
             Frame::NONE
                 .fill(color::BG)
@@ -732,26 +719,9 @@ pub fn floating(ui: &mut Ui, id: &str, top_left: Pos2, add: impl FnOnce(&mut Ui)
 }
 
 /// The GM's scenes: the list, a new one, the one shown and its grid.
-/// Returns the bottom of the panel.
-fn scene_panel(
-    ui: &mut Ui,
-    lang: Lang,
-    view: &mut MapView,
-    state: &mut LiveState,
-    free: Rect,
-) -> f32 {
+pub fn scenes(ui: &mut Ui, lang: Lang, view: &mut MapView, state: &mut LiveState) {
     let online = state.link == Link::Online;
-    let top_left = free.min + vec2(crate::theme::size::GUTTER, crate::theme::size::GUTTER);
-    let rect = floating(ui, "map_scenes", top_left, |ui| {
-        let count = state.map.scenes.len().to_string();
-        if fold_header(
-            ui,
-            tr(lang, Key::MapScenes),
-            &count,
-            &mut view.scenes_folded,
-        ) {
-            return;
-        }
+    (|ui: &mut Ui| {
         let shown = state.map.scene.as_ref().map(|s| s.id.clone());
         let mut view_id = None;
         for s in &state.map.scenes {
@@ -878,8 +848,7 @@ fn scene_panel(
             tr(lang, Key::MapDropBackground)
         };
         ui.add(egui::Label::new(RichText::new(hint).small().color(color::TEXT_MUTED)).wrap());
-    });
-    rect.bottom()
+    })(ui);
 }
 
 /// The GM's selected token: name, size, visibility, delete.
