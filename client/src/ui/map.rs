@@ -52,6 +52,8 @@ pub struct MapView {
     confirm_delete: bool,
     /// The initiative tracker card.
     pub tracker: crate::ui::combat::TrackerView,
+    /// A drawing or template picked with the Select tool, to remove it.
+    picked_drawing: Option<String>,
 }
 
 /// A text field bound to one scene or token.
@@ -209,6 +211,11 @@ pub fn show(
     );
     tools::text_entry(ui, lang, &mut view.tools, state, view.camera, rect, &scene);
 
+    if select {
+        picked_drawing(ui, lang, view, state, rect, &scene);
+    } else {
+        view.picked_drawing = None;
+    }
     if state.map.showing_active() {
         crate::ui::combat::show(
             ui,
@@ -367,10 +374,75 @@ fn tokens_input(
     if response.clicked()
         && let Some(world) = world
     {
-        view.selected = token_at(view, state, scene, world)
-            .filter(|_| gm)
-            .map(|t| t.id.clone());
+        let token = token_at(view, state, scene, world).map(|t| t.id.clone());
+        // A click beside the tokens picks a drawing or template one may remove.
+        view.picked_drawing = if token.is_none() {
+            let slop = 8.0 / view.camera.zoom;
+            let me = state.me.as_ref();
+            tools::drawing_at(scene, world, slop, |d| tools::erasable(d, me, gm))
+                .map(|d| d.id.clone())
+        } else {
+            None
+        };
+        view.selected = token.filter(|_| gm);
         view.confirm_delete = false;
+    }
+}
+
+/// The picked drawing: an outline and a button that removes it; Delete does too.
+fn picked_drawing(
+    ui: &mut Ui,
+    lang: Lang,
+    view: &mut MapView,
+    state: &mut LiveState,
+    rect: Rect,
+    scene: &Scene,
+) {
+    let Some(d) = view
+        .picked_drawing
+        .as_ref()
+        .and_then(|id| scene.drawings.iter().find(|d| &d.id == id))
+    else {
+        view.picked_drawing = None;
+        return;
+    };
+    let Some(bounds) = tools::drawing_bounds(&scene.grid, d) else {
+        return;
+    };
+    let id = d.id.clone();
+    let screen = Rect::from_min_max(
+        view.camera.to_screen(rect, bounds.min),
+        view.camera.to_screen(rect, bounds.max),
+    )
+    .expand(6.0);
+    ui.painter_at(rect).rect_stroke(
+        screen,
+        CornerRadius::same(4),
+        Stroke::new(1.5, color::TEXT),
+        StrokeKind::Outside,
+    );
+    let typing = ui.ctx().memory(|m| m.focused().is_some());
+    let key = !typing
+        && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace));
+    let mut remove = key;
+    egui::Area::new(egui::Id::unique("picked_drawing"))
+        .order(egui::Order::Middle)
+        .fixed_pos(pos2(screen.right() + 6.0, screen.top()))
+        .show(ui.ctx(), |ui| {
+            if ui
+                .add_enabled(
+                    state.link == Link::Online,
+                    egui::Button::new(tr(lang, Key::MapRemoveDrawing)),
+                )
+                .on_hover_text(tr(lang, Key::MapRemoveDrawingHint))
+                .clicked()
+            {
+                remove = true;
+            }
+        });
+    if remove {
+        state.live.delete_drawing(&id);
+        view.picked_drawing = None;
     }
 }
 

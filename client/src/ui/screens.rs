@@ -104,6 +104,8 @@ pub fn campaigns(ui: &mut Ui, lang: Lang, state: CampaignsState<'_>) -> Option<C
 #[derive(Debug, Default)]
 pub struct NewCampaignDialog {
     pub name: String,
+    /// The game system; the first usable one until the GM picks another.
+    pub system: Option<String>,
     /// Waiting for the server.
     pub busy: bool,
     pub error: Option<Key>,
@@ -112,7 +114,10 @@ pub struct NewCampaignDialog {
 /// What the dialog asks the app to do this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogAction {
-    Submit(String),
+    Submit {
+        name: String,
+        system_id: Option<String>,
+    },
     Close,
 }
 
@@ -132,8 +137,16 @@ pub fn new_campaign_dialog(
     ctx: &egui::Context,
     lang: Lang,
     dialog: &mut NewCampaignDialog,
+    systems: &[(String, String)],
 ) -> Option<DialogAction> {
     let mut action = None;
+    if dialog
+        .system
+        .as_ref()
+        .is_none_or(|id| !systems.iter().any(|(s, _)| s == id))
+    {
+        dialog.system = systems.first().map(|(id, _)| id.clone());
+    }
     let frame = widgets::main_panel_frame().inner_margin(egui::Margin::same(20));
     let modal = egui::Modal::new(egui::Id::unique("new_campaign"))
         .frame(frame)
@@ -161,6 +174,34 @@ pub fn new_campaign_dialog(
             if edit.changed() {
                 dialog.error = None;
             }
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(tr(lang, Key::TableSystem)).color(color::TEXT_MUTED));
+            let shown = dialog
+                .system
+                .as_ref()
+                .and_then(|id| systems.iter().find(|(s, _)| s == id))
+                .map_or_else(
+                    || tr(lang, Key::TableSystemNone).to_owned(),
+                    |(_, name)| name.clone(),
+                );
+            ui.add_enabled_ui(!dialog.busy && !systems.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt("new_campaign_system")
+                    .selected_text(shown)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for (id, name) in systems {
+                            let on = dialog.system.as_deref() == Some(id.as_str());
+                            if ui.selectable_label(on, name).clicked() {
+                                dialog.system = Some(id.clone());
+                            }
+                        }
+                    });
+            });
+            ui.label(
+                egui::RichText::new(tr(lang, Key::NewCampaignSystemHint))
+                    .small()
+                    .color(color::TEXT_MUTED),
+            );
             if let Some(error) = dialog.error {
                 ui.label(egui::RichText::new(tr(lang, error)).color(color::DANGER));
             }
@@ -171,7 +212,12 @@ pub fn new_campaign_dialog(
                     ui.add_enabled(!dialog.busy, widgets::primary_button(tr(lang, Key::Create)));
                 if (create.clicked() || enter) && !dialog.busy {
                     match valid_campaign_name(&dialog.name) {
-                        Some(name) => action = Some(DialogAction::Submit(name)),
+                        Some(name) => {
+                            action = Some(DialogAction::Submit {
+                                name,
+                                system_id: dialog.system.clone(),
+                            });
+                        }
                         None => dialog.error = Some(Key::ErrorCampaignName),
                     }
                 }

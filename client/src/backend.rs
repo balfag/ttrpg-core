@@ -22,7 +22,16 @@ pub const LAN_PORT: u16 = 7777;
 /// Requests from the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    CreateCampaign(String),
+    /// A new campaign, with its game system if one is chosen.
+    CreateCampaign {
+        name: String,
+        system_id: Option<String>,
+    },
+    /// The GM's own table of a campaign: a game session on the local-only
+    /// server, so scenes and the map work before the game opens to players.
+    OpenTable {
+        campaign_id: String,
+    },
     /// Load the characters and the chat of a campaign.
     OpenCampaign(String),
     SetSystem {
@@ -69,6 +78,13 @@ pub struct Hosting {
     pub local: LocalAccess,
 }
 
+/// The GM's table of a campaign that is not open to players.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableAccess {
+    pub campaign_id: String,
+    pub local: LocalAccess,
+}
+
 /// The loopback address and the GM's session cookie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalAccess {
@@ -79,6 +95,8 @@ pub struct LocalAccess {
 /// Results for the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
+    /// The GM's own table is up (see [`Request::OpenTable`]).
+    TableReady(Box<TableAccess>),
     /// The server runs, the GM is signed in, here are the campaigns.
     Ready(Vec<Campaign>),
     /// Starting failed; the message is for the details line.
@@ -232,11 +250,28 @@ fn run(
         };
         let api = &host.api;
         let update = match request {
-            Request::CreateCampaign(name) => match api.create_campaign(&name) {
-                Ok(campaign) => Update::CampaignCreated(campaign),
-                Err(err) => Update::RequestFailed {
-                    code: error_code(&err),
-                },
+            Request::CreateCampaign { name, system_id } => {
+                // A campaign made but left without its system is still made:
+                // its table lets the GM choose the system.
+                let created = api.create_campaign(&name).map(|c| match &system_id {
+                    Some(system) => api.set_campaign_system(&c.id, system).unwrap_or(c),
+                    None => c,
+                });
+                match created {
+                    Ok(campaign) => Update::CampaignCreated(campaign),
+                    Err(err) => Update::RequestFailed {
+                        code: error_code(&err),
+                    },
+                }
+            }
+            Request::OpenTable { campaign_id } => match open_table(&mut host, &campaign_id) {
+                Ok(access) => Update::TableReady(Box::new(access)),
+                Err(err) => {
+                    eprintln!("open table: {err:#}");
+                    Update::TableFailed {
+                        code: error_code(&err),
+                    }
+                }
             },
             Request::OpenCampaign(campaign_id) => {
                 match api
@@ -300,6 +335,20 @@ fn run(
         };
         send(update);
     }
+}
+
+/// Starts a game session on the server as it is (local-only unless a game
+/// is open to players) for the GM's own table.
+fn open_table(host: &mut Host, campaign_id: &str) -> Result<TableAccess> {
+    let session = host.api.start_game_session(campaign_id)?;
+    host.game = Some(session.id);
+    Ok(TableAccess {
+        campaign_id: campaign_id.to_owned(),
+        local: LocalAccess {
+            authority: host.api.authority().to_owned(),
+            cookie: host.api.cookie().context("no GM session")?.to_owned(),
+        },
+    })
 }
 
 /// Opens the server to the network if needed and starts a game session.
@@ -499,6 +548,59 @@ mod tests {
         }
     }
 
+    /// A campaign made with its system; the GM's own table works on the
+    /// local-only server, with no game open to players.
+    #[test]
+    fn private_table_through_the_worker() {
+        use crate::live::{Live, Target};
+        use crate::ui::play::LiveState;
+
+        let base = std::env::temp_dir().join(format!("ttrpg-core-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dirs = DataDirs::under(&base);
+        dirs.create_all().unwrap();
+        let ctx = egui::Context::default();
+        let backend = Backend::start(dirs, ctx.clone());
+        assert!(matches!(next(&backend), Update::Ready(_)));
+        backend.send(Request::CreateCampaign {
+            name: "Башня".into(),
+            system_id: Some("example".into()),
+        });
+        let Update::CampaignCreated(campaign) = next(&backend) else {
+            panic!("campaign")
+        };
+        assert_eq!(campaign.system_id.as_deref(), Some("example"));
+        backend.send(Request::OpenTable {
+            campaign_id: campaign.id.clone(),
+        });
+        let Update::TableReady(access) = next(&backend) else {
+            panic!("table")
+        };
+        assert_eq!(access.campaign_id, campaign.id);
+        assert!(access.local.authority.starts_with("127.0.0.1"));
+        let mut gm = LiveState::new(Live::connect(
+            Target::Local {
+                authority: access.local.authority.clone(),
+                cookie: access.local.cookie.clone(),
+            },
+            ctx,
+        ));
+        gm.live.create_scene("Подвал");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while gm.map.scene.as_ref().is_none_or(|s| s.name != "Подвал") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no scene: {:?}",
+                gm.notice
+            );
+            gm.update(crate::i18n::Lang::Ru);
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(gm);
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The campaign table flow the panel drives, through the worker and the
     /// real embedded server: system, characters, an action in the chat.
     #[test]
@@ -514,7 +616,10 @@ mod tests {
         let backend = Backend::start(dirs, egui::Context::default());
         assert!(matches!(next(&backend), Update::Ready(_)));
 
-        backend.send(Request::CreateCampaign("Стол".into()));
+        backend.send(Request::CreateCampaign {
+            name: "Стол".into(),
+            system_id: None,
+        });
         let Update::CampaignCreated(campaign) = next(&backend) else {
             panic!("campaign")
         };
@@ -635,7 +740,10 @@ mod tests {
         let ctx = egui::Context::default();
         let backend = Backend::start(dirs, ctx.clone());
         assert!(matches!(next(&backend), Update::Ready(_)));
-        backend.send(Request::CreateCampaign("Башня".into()));
+        backend.send(Request::CreateCampaign {
+            name: "Башня".into(),
+            system_id: None,
+        });
         let Update::CampaignCreated(campaign) = next(&backend) else {
             panic!("campaign")
         };
@@ -757,7 +865,10 @@ mod tests {
         let ctx = egui::Context::default();
         let backend = Backend::start(dirs, ctx.clone());
         assert!(matches!(next(&backend), Update::Ready(_)));
-        backend.send(Request::CreateCampaign("Башня".into()));
+        backend.send(Request::CreateCampaign {
+            name: "Башня".into(),
+            system_id: None,
+        });
         let Update::CampaignCreated(campaign) = next(&backend) else {
             panic!("campaign")
         };
@@ -989,7 +1100,10 @@ mod tests {
         let ctx = egui::Context::default();
         let backend = Backend::start(dirs, ctx.clone());
         assert!(matches!(next(&backend), Update::Ready(_)));
-        backend.send(Request::CreateCampaign("Башня".into()));
+        backend.send(Request::CreateCampaign {
+            name: "Башня".into(),
+            system_id: None,
+        });
         let Update::CampaignCreated(campaign) = next(&backend) else {
             panic!("campaign")
         };
