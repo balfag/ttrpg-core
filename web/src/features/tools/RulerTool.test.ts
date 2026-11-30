@@ -21,6 +21,7 @@ const scene: SceneView = {
   fog: { enabled: false, ops: [] },
   tokens: [],
   drawings: [],
+  walls: [],
 }
 
 interface Sent {

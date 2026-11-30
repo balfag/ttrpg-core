@@ -154,14 +154,14 @@ func validDrawingData(kind string, data json.RawMessage) (json.RawMessage, error
 	return norm, nil
 }
 
-const drawingSelect = `SELECT d.id, d.scene_id, d.kind, d.data, d.color, d.author_player_id FROM drawing d`
+const drawingSelect = `SELECT d.id, d.scene_id, d.kind, d.data, d.color, d.author_player_id, d.layer FROM drawing d`
 
 func scanDrawing(r rowScanner) (protocol.Drawing, error) {
 	var (
 		d    protocol.Drawing
 		data string
 	)
-	if err := r.Scan(&d.ID, &d.SceneID, &d.Kind, &data, &d.Color, &d.AuthorPlayerID); err != nil {
+	if err := r.Scan(&d.ID, &d.SceneID, &d.Kind, &data, &d.Color, &d.AuthorPlayerID, &d.Layer); err != nil {
 		return protocol.Drawing{}, err
 	}
 	d.Data = json.RawMessage(data)
@@ -233,11 +233,20 @@ func (s *Service) CreateDrawing(ctx context.Context, campaignID string, v ws.Vie
 		if !validColor(in.Color) {
 			return invalid("color must be #rrggbb in lower case")
 		}
-		d := protocol.Drawing{ID: newID(), SceneID: in.SceneID, Kind: in.Kind, Data: data, Color: in.Color, AuthorPlayerID: v.PlayerID}
+		layer := in.Layer
+		switch {
+		case layer == "":
+			layer = "play"
+		case !validEnum(layer, "play", "gm"):
+			return invalid("layer must be play or gm")
+		case layer == "gm" && !v.IsGM:
+			return ws.Errorf(protocol.CodeForbidden, "only the gm can draw notes")
+		}
+		d := protocol.Drawing{ID: newID(), SceneID: in.SceneID, Kind: in.Kind, Data: data, Color: in.Color, AuthorPlayerID: v.PlayerID, Layer: layer}
 		nowMs := s.now().UnixMilli()
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO drawing (id, scene_id, author_player_id, kind, data, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			d.ID, d.SceneID, d.AuthorPlayerID, d.Kind, string(d.Data), d.Color, nowMs, nowMs); err != nil {
+			`INSERT INTO drawing (id, scene_id, author_player_id, kind, data, color, layer, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			d.ID, d.SceneID, d.AuthorPlayerID, d.Kind, string(d.Data), d.Color, d.Layer, nowMs, nowMs); err != nil {
 			return fmt.Errorf("insert drawing: %w", err)
 		}
 		res = DrawingResult{Drawing: d, Active: active}

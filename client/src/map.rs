@@ -208,7 +208,6 @@ pub struct Fog {
 
 impl Fog {
     /// Whether a point is covered: the last step containing it decides.
-    #[cfg(test)]
     pub fn hides(&self, p: Pos2) -> bool {
         self.enabled
             && self
@@ -232,6 +231,43 @@ pub struct Drawing {
     pub color: String,
     #[serde(default)]
     pub author_player_id: Option<String>,
+    /// `gm` for a note only the GM sees, `play` otherwise.
+    #[serde(default)]
+    pub layer: String,
+}
+
+impl Drawing {
+    /// A GM's note, drawn in the map builder; players never get it.
+    pub fn note(&self) -> bool {
+        self.layer == "gm"
+    }
+}
+
+/// A straight piece of wall; a door when `door` is not `none`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wall {
+    pub id: String,
+    pub scene_id: String,
+    /// x1, y1, x2, y2 in scene pixels.
+    pub c: [f32; 4],
+    /// none | closed | open | locked
+    #[serde(default)]
+    pub door: String,
+}
+
+impl Wall {
+    pub fn a(&self) -> Pos2 {
+        pos2(self.c[0], self.c[1])
+    }
+
+    pub fn b(&self) -> Pos2 {
+        pos2(self.c[2], self.c[3])
+    }
+
+    pub fn is_door(&self) -> bool {
+        !self.door.is_empty() && self.door != "none"
+    }
 }
 
 /// Someone pointed at the map.
@@ -259,6 +295,8 @@ pub struct Scene {
     pub fog: Fog,
     #[serde(default)]
     pub drawings: Vec<Drawing>,
+    #[serde(default)]
+    pub walls: Vec<Wall>,
 }
 
 impl Scene {
@@ -307,6 +345,15 @@ pub enum MapEvent {
     },
     DrawingChanged(Box<Drawing>),
     DrawingRemoved(String),
+    /// Walls added or changed.
+    WallsChanged {
+        scene_id: String,
+        walls: Vec<Wall>,
+    },
+    WallsRemoved {
+        scene_id: String,
+        ids: Vec<String>,
+    },
     PingShown {
         player_id: String,
         scene_id: String,
@@ -399,6 +446,32 @@ pub fn parse(t: &str, d: Value) -> Option<MapEvent> {
                 drawing_id: String,
             }
             MapEvent::DrawingRemoved(serde_json::from_value::<R>(d).ok()?.drawing_id)
+        }
+        "walls.changed" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct W {
+                scene_id: String,
+                walls: Vec<Wall>,
+            }
+            let w: W = serde_json::from_value(d).ok()?;
+            MapEvent::WallsChanged {
+                scene_id: w.scene_id,
+                walls: w.walls,
+            }
+        }
+        "walls.removed" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct W {
+                scene_id: String,
+                wall_ids: Vec<String>,
+            }
+            let w: W = serde_json::from_value(d).ok()?;
+            MapEvent::WallsRemoved {
+                scene_id: w.scene_id,
+                ids: w.wall_ids,
+            }
         }
         "ping.shown" => {
             #[derive(Deserialize)]
@@ -536,9 +609,11 @@ impl Map {
                 if let Some(cur) = self.scene.as_mut().filter(|c| c.id == s.id) {
                     let tokens = std::mem::take(&mut cur.tokens);
                     let drawings = std::mem::take(&mut cur.drawings);
+                    let walls = std::mem::take(&mut cur.walls);
                     *cur = *s;
                     cur.tokens = tokens;
                     cur.drawings = drawings;
+                    cur.walls = walls;
                     self.fog_rev += 1;
                 }
             }
@@ -599,6 +674,22 @@ impl Map {
             MapEvent::DrawingRemoved(id) => {
                 if let Some(scene) = &mut self.scene {
                     scene.drawings.retain(|d| d.id != id);
+                }
+            }
+            MapEvent::WallsChanged { scene_id, walls } => {
+                let Some(scene) = self.scene.as_mut().filter(|s| s.id == scene_id) else {
+                    return;
+                };
+                for w in walls {
+                    match scene.walls.iter_mut().find(|x| x.id == w.id) {
+                        Some(x) => *x = w,
+                        None => scene.walls.push(w),
+                    }
+                }
+            }
+            MapEvent::WallsRemoved { scene_id, ids } => {
+                if let Some(scene) = self.scene.as_mut().filter(|s| s.id == scene_id) {
+                    scene.walls.retain(|w| !ids.contains(&w.id));
                 }
             }
             MapEvent::PingShown {

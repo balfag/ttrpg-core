@@ -11,6 +11,7 @@ pub mod sheet;
 pub mod systems;
 pub mod table;
 pub mod tools;
+pub mod walls;
 pub mod widgets;
 pub mod wiki;
 pub mod workspace;

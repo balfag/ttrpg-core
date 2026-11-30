@@ -23,6 +23,7 @@ Account 1─* LoginSession *─0..1 GameSession
 
 Campaign 1─* Scene 1─* Token *─0..1 Actor
    │            ├─* Drawing
+   │            ├─* Wall (стены и двери)
    │            ├─ Combat 1─* Combatant
    │            └─ fog (JSON в Scene)
    ├─* Actor (character | npc | monster) ─ sheet JSON
@@ -95,10 +96,18 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 - Индекс `(scene_id, z)`.
 
 ### Drawing
-`id, scene_id, author_player_id, kind, data JSON, color, created_at, updated_at`
+`id, scene_id, author_player_id, kind, data JSON, color, layer, created_at, updated_at`
 
 - `kind` — `freehand` \| `rect` \| `circle` \| `text` \| `template`; `data` — до 16 КиБ (форматы — в протоколе); `color` — `#rrggbb`.
+- `layer` — `play` (видят все на сцене) \| `gm` (заметка мастера из конструктора, игрокам не отдаётся). Миграция `0015_walls`, у старых рисунков — `play`.
 - `scene_id` → `scene(id)` `ON DELETE CASCADE`; `author_player_id` → `player(id)`.
+
+### Wall
+`id, scene_id, x1, y1, x2, y2, door, created_at, updated_at`
+
+- Прямой отрезок стены в пикселях сцены; концы различны. `door` — `none` (стена) \| `closed` \| `open` \| `locked`.
+- `scene_id` → `scene(id)` `ON DELETE CASCADE`, индекс по `scene_id`. На сцене — до 5000 стен. Миграция `0015_walls`.
+- Пока стены ничего не перекрывают: зрение по лучам появится в следующем шаге.
 
 ### Actor
 `id, campaign_id, type (character|npc|monster), name, portrait_asset_id?, owner_player_id?, sheet JSON, schema_version`

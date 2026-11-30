@@ -1266,8 +1266,35 @@ fn preview_live(gm: bool) -> LiveState {
               "data": { "points": [[220, 520], [300, 560], [380, 540], [460, 580], [560, 560]] } },
             { "id": "d3", "sceneId": "s1", "kind": "text", "color": "#ededed",
               "data": { "x": 230, "y": 160, "text": "Стойка трактирщика", "size": 28 } },
+            { "id": "d4", "sceneId": "s1", "kind": "text", "color": "#a855f7", "layer": "gm",
+              "data": { "x": 560, "y": 570, "text": "Тайник под половицей", "size": 24 } },
         ],
     });
+    // The hall's walls with three doors: shut, open and locked.
+    let walls: Vec<serde_json::Value> = [
+        ([140, 140, 770, 140], "none"),
+        ([770, 140, 770, 350], "none"),
+        ([770, 350, 770, 420], "closed"),
+        ([770, 420, 770, 630], "none"),
+        ([770, 630, 490, 630], "none"),
+        ([490, 630, 420, 630], "open"),
+        ([420, 630, 140, 630], "none"),
+        ([140, 630, 140, 350], "none"),
+        ([140, 350, 140, 280], "locked"),
+        ([140, 280, 140, 140], "none"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, (c, door))| {
+        serde_json::json!({ "id": format!("w{i}"), "sceneId": "s1", "c": c, "door": door })
+    })
+    .collect();
+    let mut scene = scene;
+    scene["walls"] = serde_json::json!(walls);
+    if !gm {
+        let drawings = scene["drawings"].as_array_mut().expect("drawings");
+        drawings.retain(|d| d["layer"] != "gm");
+    }
     let scene = crate::map::parse_view(serde_json::json!({ "scene": scene }));
     let scenes = if gm {
         vec![

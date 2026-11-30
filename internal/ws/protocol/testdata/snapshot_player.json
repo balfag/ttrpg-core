@@ -90,7 +90,8 @@
             "characterId": null
           }
         ],
-        "drawings": []
+        "drawings": [],
+        "walls": []
       },
       "chat": [
         {

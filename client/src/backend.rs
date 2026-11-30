@@ -1490,6 +1490,7 @@ mod tests {
             "freehand",
             serde_json::json!({ "points": [[10, 10], [60, 40]] }),
             crate::ui::tools::PALETTE[1],
+            false,
         );
         let template = crate::ui::tools::template_data(
             &cellar_scene.grid,
@@ -1497,8 +1498,13 @@ mod tests {
             egui::pos2(105.0, 105.0),
             egui::pos2(315.0, 105.0),
         );
-        gm.live
-            .create_drawing(&cellar, "template", template, crate::ui::tools::PALETTE[2]);
+        gm.live.create_drawing(
+            &cellar,
+            "template",
+            template,
+            crate::ui::tools::PALETTE[2],
+            false,
+        );
         until("drawings", &mut gm, &mut me, &|gm, me| {
             gm.map.scene.as_ref().unwrap().drawings.len() == 2
                 && me.map.scene.as_ref().unwrap().drawings.len() == 2
@@ -1516,6 +1522,78 @@ mod tests {
         until("erased", &mut gm, &mut me, &|gm, me| {
             gm.map.scene.as_ref().unwrap().drawings.len() == 1
                 && me.map.scene.as_ref().unwrap().drawings.len() == 1
+        });
+
+        // The GM's notes stay the GM's.
+        gm.live.create_drawing(
+            &cellar,
+            "text",
+            serde_json::json!({ "x": 10, "y": 10, "text": "Ловушка", "size": 28 }),
+            crate::ui::tools::PALETTE[1],
+            true,
+        );
+        until("note", &mut gm, &mut me, &|gm, _| {
+            gm.map
+                .scene
+                .as_ref()
+                .unwrap()
+                .drawings
+                .iter()
+                .any(|d| d.note())
+        });
+        assert!(
+            me.map
+                .scene
+                .as_ref()
+                .unwrap()
+                .drawings
+                .iter()
+                .all(|d| !d.note()),
+            "a note reached the player"
+        );
+
+        // Walls and a door; a player far from it cannot open it, the GM can.
+        gm.live.create_walls(
+            &cellar,
+            &[
+                ([0.0, 280.0, 140.0, 280.0], "none"),
+                ([140.0, 280.0, 210.0, 280.0], "closed"),
+            ],
+        );
+        until("walls", &mut gm, &mut me, &|gm, me| {
+            gm.map.scene.as_ref().unwrap().walls.len() == 2
+                && me.map.scene.as_ref().unwrap().walls.len() == 2
+        });
+        let door = me
+            .map
+            .scene
+            .as_ref()
+            .unwrap()
+            .walls
+            .iter()
+            .find(|w| w.is_door())
+            .unwrap()
+            .clone();
+        me.notice = None;
+        me.live.set_door(&door.id, "open");
+        until("door refused", &mut gm, &mut me, &|_, me| {
+            me.notice.is_some()
+        });
+        gm.live.set_door(&door.id, "open");
+        until("door open", &mut gm, &mut me, &|_, me| {
+            me.map
+                .scene
+                .as_ref()
+                .unwrap()
+                .walls
+                .iter()
+                .any(|w| w.id == door.id && w.door == "open")
+        });
+        gm.live
+            .delete_walls(&cellar, std::slice::from_ref(&door.id));
+        until("door gone", &mut gm, &mut me, &|gm, me| {
+            gm.map.scene.as_ref().unwrap().walls.len() == 1
+                && me.map.scene.as_ref().unwrap().walls.len() == 1
         });
 
         // A ruler and pings reach the others; the GM's focus moves cameras.

@@ -14,7 +14,8 @@
         "direction": 45
       },
       "color": "#e53935",
-      "authorPlayerId": "01J00000000000000000000PL2"
+      "authorPlayerId": "01J00000000000000000000PL2",
+      "layer": "play"
     }
   }
 }
