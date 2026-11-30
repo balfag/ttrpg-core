@@ -438,6 +438,25 @@ pub fn relabel(s: &str, name: impl Fn(&str, &str) -> Option<String>) -> String {
     out
 }
 
+/// The markup with mentions as their labels and rolls as their formulas:
+/// what a handout shows, since players cannot follow either.
+pub fn flatten(s: &str) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for piece in parse(s) {
+        let (range, text) = match &piece {
+            Piece::Mention { range, label, .. } => (range.clone(), label.clone()),
+            Piece::Roll { range, formula } => (range.clone(), formula.clone()),
+            _ => continue,
+        };
+        out.push_str(&s[at..range.start]);
+        escape_text(&mut out, &text, false);
+        at = range.end;
+    }
+    out.push_str(&s[at..]);
+    out
+}
+
 fn escape_label(label: &str) -> String {
     let mut out = String::new();
     for c in label.chars() {
@@ -679,6 +698,12 @@ mod tests {
             .filter(|p| matches!(p, Piece::Roll { .. }))
             .count();
         assert_eq!(rolls, 1);
+        assert_eq!(plain(&flatten(&s)), "К Старое [имя] и 2d6+3, но [[огонь]]");
+        assert!(
+            !parse(&flatten(&s))
+                .iter()
+                .any(|p| matches!(p, Piece::Mention { .. } | Piece::Roll { .. }))
+        );
     }
 
     #[test]

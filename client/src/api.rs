@@ -107,6 +107,9 @@ pub struct RollResult {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ChatHandout {
     pub title: String,
+    /// A wiki document fragment.
+    #[serde(default)]
+    pub content: serde_json::Value,
 }
 
 /// An active game session; `link` is the game link players open.

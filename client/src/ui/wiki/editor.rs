@@ -60,6 +60,8 @@ pub struct Env {
     pub follow: Option<(String, String)>,
     /// Out: a roll clicked, as formula and visibility.
     pub roll: Option<(String, String)>,
+    /// Out: blocks to show to players.
+    pub handout: Option<Vec<Node>>,
 }
 
 impl Env {
@@ -127,6 +129,7 @@ pub fn show(ui: &mut Ui, lang: Lang, page_id: &str, blocks: &mut Vec<Node>, env:
     env.search = None;
     env.follow = None;
     env.roll = None;
+    env.handout = None;
     let mut ed = Editor {
         lang,
         focus: ui.data_mut(|d| d.remove_temp::<Focus>(fid)),
@@ -730,6 +733,13 @@ fn handle(ui: &mut Ui, ed: &mut Editor, node: &Node, row: Rect, gutter: f32) -> 
                 }
             }
             ui.separator();
+            if ui
+                .button(format!("📜  {}", tr(lang, T::HandoutShow)))
+                .clicked()
+            {
+                ed.env.handout = Some(vec![node.clone()]);
+                ui.close();
+            }
             if ui.button(tr(lang, T::BlockMoveUp)).clicked() {
                 act = Some(Act::MoveUp);
             }

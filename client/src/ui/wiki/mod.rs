@@ -2,6 +2,7 @@
 //! trash, and a page with its editor.
 
 pub mod editor;
+pub mod view;
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Rect, RichText,
@@ -859,6 +860,7 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
         wiki.tag_hints(id, &typed)
     };
     let mut tag_act = None;
+    let mut show_page = false;
     // What the editor needs for mentions: the names and the `@` answers.
     let asking = wiki.mention.page.as_deref() == Some(id);
     let mut env = editor::Env {
@@ -926,6 +928,12 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
                 SaveState::Unsaved => (Key::WikiUnsaved, color::DANGER),
             };
             ui.label(RichText::new(tr(lang, key)).size(12.0).color(c));
+            let show = ui
+                .add(egui::Button::new(RichText::new("📜").size(14.0)).frame(false))
+                .on_hover_text(tr(lang, Key::HandoutShow));
+            if show.clicked() {
+                show_page = true;
+            }
         });
     });
     if p.conflict {
@@ -1073,6 +1081,9 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
     }
     if let Some((formula, visibility)) = env.roll {
         wiki.roll(id, &formula, &visibility);
+    }
+    if show_page || env.handout.is_some() {
+        wiki.handout(id, env.handout);
     }
     match tag_act {
         Some(TagAct::Add(name)) => {
