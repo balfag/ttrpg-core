@@ -286,8 +286,11 @@ impl App {
                 }
                 Update::HostFailed { code } => {
                     self.host.busy = false;
-                    // The server may have restarted: the GM's own table again.
-                    if let Some(t) = &self.table {
+                    // The server may have restarted: the GM's own table again,
+                    // unless a game is still open to players.
+                    if self.host.hosting.is_none()
+                        && let Some(t) = &self.table
+                    {
                         self.gm_live = None;
                         self.gm_campaign = None;
                         backend.send(Request::OpenTable {
@@ -529,8 +532,11 @@ impl App {
                     Source::Preview => preview_table(c),
                     Source::Server { backend, .. } => {
                         backend.send(Request::OpenCampaign(c.id.clone()));
-                        // The GM's own table, unless a game is open to players.
-                        if self.host.hosting.is_none() {
+                        // The GM's own table, unless a game is open to players
+                        // or this campaign's table is up already.
+                        let up = self.gm_live.is_some()
+                            && self.gm_campaign.as_deref() == Some(c.id.as_str());
+                        if self.host.hosting.is_none() && !up {
                             backend.send(Request::OpenTable {
                                 campaign_id: c.id.clone(),
                             });

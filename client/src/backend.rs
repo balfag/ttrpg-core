@@ -251,9 +251,11 @@ fn run(
         let api = &host.api;
         let update = match request {
             Request::CreateCampaign { name, system_id } => {
-                let created = api.create_campaign(&name).and_then(|c| match &system_id {
-                    Some(system) => api.set_campaign_system(&c.id, system),
-                    None => Ok(c),
+                // A campaign made but left without its system is still made:
+                // its table lets the GM choose the system.
+                let created = api.create_campaign(&name).map(|c| match &system_id {
+                    Some(system) => api.set_campaign_system(&c.id, system).unwrap_or(c),
+                    None => c,
                 });
                 match created {
                     Ok(campaign) => Update::CampaignCreated(campaign),
