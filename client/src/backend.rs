@@ -876,7 +876,7 @@ mod tests {
             Update::HostFailed { code } if code == "no_lan" => return,
             other => panic!("host: {other:?}"),
         };
-        let gm = Live::connect(
+        let mut gm = Live::connect(
             Target::Local {
                 authority: hosting.local.authority.clone(),
                 cookie: hosting.local.cookie.clone(),
@@ -949,6 +949,33 @@ mod tests {
             unreachable!()
         };
         assert_eq!(m.action, Some(action));
+
+        // A wiki fragment shown to this player arrives as a handout, its
+        // mention and roll as text.
+        let draft = crate::ui::handout::Draft::new(
+            "Письмо барона",
+            vec![crate::wiki::doc::Node::new(
+                crate::wiki::doc::Block::Paragraph(format!(
+                    "Приходи к {} и брось [[1d20]]",
+                    crate::wiki::inline::mention("Барон", "token", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+                )),
+            )],
+        );
+        gm.show_handout(&draft.title, &draft.content().unwrap(), &[my_id.clone()]);
+        let LiveEvent::Chat(m) = wait_live(
+            &me,
+            "GM's handout at the player",
+            |e| matches!(e, LiveEvent::Chat(m) if m.kind == "handout"),
+        ) else {
+            unreachable!()
+        };
+        let h = m.handout.unwrap();
+        assert_eq!(h.title, "Письмо барона");
+        let blocks = crate::wiki::doc::from_json(&h.content).unwrap();
+        assert_eq!(
+            blocks[0].block,
+            crate::wiki::doc::Block::Paragraph("Приходи к Барон и брось 1d20".into())
+        );
 
         backend.send(Request::EndGame);
         assert!(matches!(next(&backend), Update::GameEnded));

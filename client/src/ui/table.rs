@@ -208,7 +208,7 @@ impl Table {
 
     pub fn posted(&mut self, message: ChatMessage) {
         self.notice = None;
-        play::push_chat(&mut self.chat, message);
+        let _ = play::push_chat(&mut self.chat, message);
     }
 
     /// Runs an action of the selected character. Changed fields are applied
@@ -561,13 +561,13 @@ fn messages_list(
                     .as_ref()
                     .and_then(|id| names.get(id))
                     .map(String::as_str);
-                message(ui, m, author);
+                message(ui, lang, m, author);
                 ui.add_space(6.0);
             }
         });
 }
 
-fn message(ui: &mut Ui, m: &ChatMessage, author: Option<&str>) {
+fn message(ui: &mut Ui, lang: Lang, m: &ChatMessage, author: Option<&str>) {
     let strong = |text: String| {
         RichText::new(text)
             .color(color::TEXT)
@@ -599,7 +599,24 @@ fn message(ui: &mut Ui, m: &ChatMessage, author: Option<&str>) {
         let who = author.map(|a| format!("{a}: ")).unwrap_or_default();
         sheet::log_line(ui, &format!("🎲 {who}{label} = {total}"), false);
     } else if let Some(h) = &m.handout {
-        ui.add(egui::Label::new(strong(format!("📜 {}", h.title))).wrap());
+        let open = ui
+            .add(
+                egui::Label::new(strong(format!(
+                    "📜 {}",
+                    if h.title.trim().is_empty() {
+                        tr(lang, Key::HandoutUntitled)
+                    } else {
+                        h.title.as_str()
+                    }
+                )))
+                .wrap()
+                .sense(egui::Sense::click()),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tr(lang, Key::HandoutOpen));
+        if open.clicked() {
+            crate::ui::handout::open(ui.ctx(), h);
+        }
     } else if let Some(text) = &m.text {
         let c = if m.kind == "system" {
             color::TEXT_MUTED

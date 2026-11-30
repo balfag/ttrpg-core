@@ -138,9 +138,14 @@ pub struct MentionSearch {
     typed: Option<Instant>,
 }
 
-/// A mention or a roll clicked on a page, for the table to act on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A mention, a roll or a handout from a page, for the table to act on.
+#[derive(Debug, Clone, PartialEq)]
 pub enum GameLink {
+    /// Blocks of a page to show to players, titled.
+    Handout {
+        title: String,
+        blocks: Vec<crate::wiki::doc::Node>,
+    },
     Scene(String),
     Token(String),
     /// `visibility` is `gm`, `public` or `blind`; `label` the page's title.
@@ -360,6 +365,19 @@ impl Wiki {
             formula: formula.to_owned(),
             visibility: visibility.to_owned(),
             label: title.trim().to_owned(),
+        });
+    }
+
+    /// Shows blocks of a page, or all of it, to players.
+    pub fn handout(&mut self, page_id: &str, blocks: Option<Vec<crate::wiki::doc::Node>>) {
+        let Some(p) = self.pages.get(page_id) else {
+            return;
+        };
+        let blocks = blocks.unwrap_or_else(|| p.blocks.clone());
+        let (title, _) = self.title(page_id);
+        self.links.push(GameLink::Handout {
+            title: title.trim().to_owned(),
+            blocks,
         });
     }
 
@@ -1105,6 +1123,14 @@ mod tests {
         let links = w.take_links();
         assert_eq!(links.len(), 2);
         assert!(matches!(&links[1], GameLink::Roll { label, .. } if label == "Таверна"));
+        // A handout takes the whole page, or the blocks given.
+        w.handout("a", None);
+        w.handout("a", Some(Vec::new()));
+        let links = w.take_links();
+        assert!(
+            matches!(&links[0], GameLink::Handout { title, blocks } if title == "Таверна" && blocks.len() == 1)
+        );
+        assert!(matches!(&links[1], GameLink::Handout { blocks, .. } if blocks.is_empty()));
     }
 
     #[test]

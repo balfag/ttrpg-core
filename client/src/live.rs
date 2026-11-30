@@ -346,6 +346,15 @@ impl Live {
         );
     }
 
+    /// The GM shows a handout; `to` empty means every player.
+    pub fn show_handout(&mut self, title: &str, content: &Value, to: &[String]) {
+        let mut d = json!({ "title": title, "content": content });
+        if !to.is_empty() {
+            d["to"] = json!(to);
+        }
+        let _ = self.command("handout.show", d);
+    }
+
     pub fn create_character(&mut self, name: &str, values: &Values) {
         self.command(
             "character.create",

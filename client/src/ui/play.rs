@@ -67,6 +67,8 @@ pub struct LiveState {
     /// The GM's client: combatants whose initiative the GM asked to roll;
     /// the app rolls them with the game system.
     pub initiative_rolls: Vec<String>,
+    /// A handout that just came to this player, to open.
+    pub handout: Option<crate::api::ChatHandout>,
 }
 
 /// What the events of a frame changed, for the GM's table.
@@ -102,6 +104,7 @@ impl LiveState {
             viewing: None,
             view_request: None,
             initiative_rolls: Vec::new(),
+            handout: None,
         }
     }
 
@@ -143,7 +146,13 @@ impl LiveState {
                         self.acting = None;
                     }
                     out.chat.push((*m).clone());
-                    push_chat(&mut self.chat, *m);
+                    // A handout shown to this player opens at once.
+                    let handout = m.handout.clone().filter(|_| !self.is_gm());
+                    if push_chat(&mut self.chat, *m)
+                        && let Some(h) = handout
+                    {
+                        self.handout = Some(h);
+                    }
                 }
                 LiveEvent::CharacterChanged(c) => {
                     let known = self.roster.characters.iter().any(|x| x.id == c.id);
@@ -230,6 +239,13 @@ impl LiveState {
         for c in self.roster.due_saves(force) {
             self.live.update_character(&c);
         }
+    }
+
+    /// Whether this client is the game's GM.
+    pub fn is_gm(&self) -> bool {
+        self.players
+            .iter()
+            .any(|p| Some(&p.id) == self.me.as_ref() && p.role == "gm")
     }
 
     /// Display names by player id, for chat authors.
@@ -369,14 +385,16 @@ fn run_action(engine: &Engine, run: &RulesRun, dice: &mut dyn DiceSource) -> Rul
 
 /// Adds a message unless it is already there (the GM gets their own action
 /// both as the REST reply and as the live event).
-pub fn push_chat(chat: &mut Vec<ChatMessage>, m: ChatMessage) {
+/// Adds a message once; whether it was new.
+pub fn push_chat(chat: &mut Vec<ChatMessage>, m: ChatMessage) -> bool {
     if chat.iter().any(|c| c.id == m.id) {
-        return;
+        return false;
     }
     chat.push(m);
     if chat.len() > MAX_CHAT {
         chat.remove(0);
     }
+    true
 }
 
 fn link_notice(lang: Lang, link: Link) -> Option<&'static str> {
@@ -895,9 +913,9 @@ mod tests {
     #[test]
     fn chat_skips_messages_it_already_has() {
         let mut chat = Vec::new();
-        push_chat(&mut chat, message("a"));
-        push_chat(&mut chat, message("a"));
-        push_chat(&mut chat, message("b"));
+        assert!(push_chat(&mut chat, message("a")));
+        assert!(!push_chat(&mut chat, message("a")));
+        assert!(push_chat(&mut chat, message("b")));
         assert_eq!(chat.len(), 2);
     }
 

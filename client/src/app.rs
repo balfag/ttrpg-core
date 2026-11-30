@@ -124,6 +124,8 @@ pub struct App {
     /// The GM's game open to players, and the GM's live view of it.
     host: HostView,
     gm_live: Option<LiveState>,
+    /// The handout the GM is about to show.
+    handout: Option<crate::ui::handout::Draft>,
     /// The campaign `gm_live` is the table of: open to players or not.
     gm_campaign: Option<String>,
     /// The game system the GM's client last offered players as the rules host.
@@ -203,6 +205,7 @@ impl App {
                 .and(open_campaign.as_ref())
                 .map(|c| c.id.clone()),
             gm_live,
+            handout: None,
             rules_hosted: None,
             play,
             play_view: GameView::default(),
@@ -803,6 +806,30 @@ impl App {
         }
     }
 
+    /// The GM's handout dialog, and the handout window of anyone.
+    fn handouts(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
+        if self.handout.is_some() {
+            let live = self
+                .gm_live
+                .as_mut()
+                .filter(|l| l.link == crate::ui::play::Link::Online);
+            match live {
+                Some(live) => {
+                    let players = live.players.clone();
+                    if let Some(s) =
+                        crate::ui::handout::dialog(ctx, lang, &mut self.handout, &players)
+                    {
+                        live.live.show_handout(&s.title, &s.content, &s.to);
+                    }
+                }
+                // The game ended meanwhile.
+                None => self.handout = None,
+            }
+        }
+        crate::ui::handout::window(ctx, lang);
+    }
+
     /// Scenes, tokens and rolls clicked on wiki pages go to the GM's game.
     fn follow_wiki_links(&mut self) {
         let Some(wiki) = &mut self.wiki else { return };
@@ -827,6 +854,9 @@ impl App {
         };
         for link in links {
             match link {
+                GameLink::Handout { title, blocks } => {
+                    self.handout = Some(crate::ui::handout::Draft::new(&title, blocks));
+                }
                 GameLink::Roll {
                     formula,
                     visibility,
@@ -951,6 +981,9 @@ impl App {
         if let Some(play) = &mut self.play {
             play.update(lang);
             play.flush(false);
+            if let Some(h) = play.handout.take() {
+                crate::ui::handout::open(&self.ctx, &h);
+            }
         }
     }
 
@@ -1077,6 +1110,7 @@ impl eframe::App for App {
         self.flush_saves(self.screen != Screen::Game);
         self.flush_wiki(false);
         self.follow_wiki_links();
+        self.handouts(&ctx);
         self.dialog(&ctx);
         self.join_dialog(&ctx);
         chrome::handle_resize(&ctx);
