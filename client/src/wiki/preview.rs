@@ -1,6 +1,7 @@
 //! A wiki in memory for `--preview`: it answers the calls the server would,
 //! with sample pages, so the screens can be seen and tried without a server.
 
+use super::db::{self, Database, Property, View};
 use super::doc::{self, Block, Item, ListKind, Node};
 use super::inline;
 use super::net::{
@@ -19,6 +20,8 @@ pub struct Fake {
     pages: Vec<Stored>,
     tags: Vec<Tag>,
     templates: Vec<(Template, serde_json::Value)>,
+    /// Properties and views of databases by page id; records are pages.
+    databases: std::collections::HashMap<String, (Vec<Property>, Vec<View>)>,
     next: u32,
 }
 
@@ -39,6 +42,7 @@ impl Fake {
             pages: Vec::new(),
             tags: Vec::new(),
             templates: Vec::new(),
+            databases: std::collections::HashMap::new(),
             next: 0,
         };
         let world = fake.add(None, "Мир", "🗺", vec![
@@ -100,7 +104,7 @@ impl Fake {
             )));
             s.page.content = doc::to_json(&blocks);
         }
-        fake.add(
+        let people = fake.add(
             None,
             "Персонажи",
             "🧙",
@@ -124,6 +128,63 @@ impl Fake {
                 }),
             ],
         );
+        // A database of characters.
+        let npcs = fake.add_database(
+            Some(&people),
+            "НИП",
+            vec![
+                (
+                    "Роль",
+                    "select",
+                    serde_json::json!({"options": [
+                    {"id": "VARAAAAAAAAAAAAAAAAAAAAAA1", "name": "Союзник", "color": "green"},
+                    {"id": "VARAAAAAAAAAAAAAAAAAAAAAA2", "name": "Враг", "color": "red"},
+                    {"id": "VARAAAAAAAAAAAAAAAAAAAAAA3", "name": "Торговец", "color": "yellow"}]}),
+                ),
+                (
+                    "Уровень",
+                    "number",
+                    serde_json::json!({"format": "integer"}),
+                ),
+                ("Жив", "checkbox", serde_json::json!({})),
+                ("Где", "text", serde_json::json!({})),
+            ],
+        );
+        let ids: Vec<String> = fake.databases[&npcs]
+            .0
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        for (title, role, level, alive, place) in [
+            (
+                "Вдова Ольса",
+                "VARAAAAAAAAAAAAAAAAAAAAAA3",
+                2,
+                true,
+                "Таверна «Пьяный гусь»",
+            ),
+            (
+                "Барон Мирты",
+                "VARAAAAAAAAAAAAAAAAAAAAAA2",
+                7,
+                true,
+                "Замок на скале",
+            ),
+            (
+                "Смотритель маяка",
+                "VARAAAAAAAAAAAAAAAAAAAAAA1",
+                3,
+                false,
+                "Остров Колокола",
+            ),
+        ] {
+            let mut props = serde_json::Map::new();
+            props.insert(ids[0].clone(), serde_json::json!(role));
+            props.insert(ids[1].clone(), serde_json::json!(level));
+            props.insert(ids[2].clone(), serde_json::json!(alive));
+            props.insert(ids[3].clone(), serde_json::json!(place));
+            fake.add_record(&npcs, title, props);
+        }
         fake.set_tags(&world, &["Побережье", "Локация"]);
         fake.set_tags(&city, &["Мирта", "Локация"]);
         fake.set_tags(&tavern, &["Мирта", "Локация", "Таверна"]);
@@ -161,6 +222,7 @@ impl Fake {
                 tags: Vec::new(),
                 refs: Default::default(),
                 path: Vec::new(),
+                props: None,
                 version: 1,
                 updated_at: now(),
             },
@@ -280,8 +342,10 @@ impl Fake {
     }
 
     fn loaded(&self) -> Reply {
+        // Records are not in the tree; their database counts them.
         let tree = self
             .live()
+            .filter(|s| !s.page.is_record)
             .map(|s| TreeNode {
                 id: s.page.id.clone(),
                 parent_id: s.page.parent_id.clone(),
@@ -289,7 +353,7 @@ impl Fake {
                 title: s.page.title.clone(),
                 icon: s.page.icon.clone(),
                 position: s.position,
-                record_count: 0,
+                record_count: self.records(&s.page.id).len() as i64,
             })
             .collect();
         // Deleted tops: a page whose parent is not deleted with it.
@@ -376,6 +440,103 @@ impl Fake {
         Some(Box::new(page))
     }
 
+    fn records(&self, db: &str) -> Vec<&Stored> {
+        let mut out: Vec<&Stored> = self
+            .live()
+            .filter(|s| s.page.is_record && s.page.parent_id.as_deref() == Some(db))
+            .collect();
+        out.sort_by_key(|s| s.position);
+        out
+    }
+
+    fn database(&self, id: &str) -> Reply {
+        let Some((properties, views)) = self.databases.get(id) else {
+            return Reply::Missing {
+                page_id: id.to_owned(),
+            };
+        };
+        let records = self
+            .records(id)
+            .into_iter()
+            .map(|s| db::Record {
+                id: s.page.id.clone(),
+                title: s.page.title.clone(),
+                icon: s.page.icon.clone(),
+                props: s.page.props.clone().unwrap_or_default(),
+                tags: s.page.tags.clone(),
+                created_at: s.page.updated_at,
+                updated_at: s.page.updated_at,
+            })
+            .collect();
+        Reply::Database {
+            page_id: id.to_owned(),
+            db: Box::new(Database {
+                properties: properties.clone(),
+                views: views.clone(),
+                records,
+            }),
+        }
+    }
+
+    /// A database page with a table view and these properties.
+    fn add_database(
+        &mut self,
+        parent: Option<&str>,
+        title: &str,
+        properties: Vec<(&str, &str, serde_json::Value)>,
+    ) -> String {
+        let id = self.add_json(parent, title, "🗃", doc::to_json(&doc::empty()));
+        if let Some(s) = self.find(&id) {
+            s.page.kind = "database".into();
+        }
+        let props = properties
+            .into_iter()
+            .map(|(name, kind, options)| Property {
+                id: self.id("PROP"),
+                name: name.into(),
+                kind: kind.into(),
+                position: 0,
+                options,
+            })
+            .collect();
+        let view = View {
+            id: self.id("VIEW"),
+            name: "Таблица".into(),
+            kind: "table".into(),
+            position: 0,
+            config: serde_json::json!({}),
+        };
+        self.databases.insert(id.clone(), (props, vec![view]));
+        id
+    }
+
+    fn add_record(
+        &mut self,
+        db: &str,
+        title: &str,
+        props: serde_json::Map<String, serde_json::Value>,
+    ) -> String {
+        let id = self.add_json(Some(db), title, "", doc::to_json(&doc::empty()));
+        if let Some(s) = self.find(&id) {
+            s.page.is_record = true;
+            s.page.props = Some(props);
+        }
+        id
+    }
+
+    /// New select variants get ids, as the server gives them.
+    fn with_ids(&mut self, mut options: serde_json::Value) -> serde_json::Value {
+        if let Some(list) = options["options"].as_array_mut() {
+            for o in list {
+                if o.get("id").is_none() {
+                    self.next += 1;
+                    o["id"] = serde_json::json!(format!("VAR{:023}", self.next));
+                }
+            }
+        }
+        options
+    }
+
     /// Siblings of a parent in order, but `skip`.
     fn siblings(&self, parent: Option<&str>, skip: &str) -> Vec<String> {
         let mut out: Vec<(i64, String)> = self
@@ -403,9 +564,105 @@ impl Fake {
                 None => vec![Reply::Missing { page_id }],
             },
             Call::Create {
+                parent_id,
+                start: Start::Database,
+                ..
+            } => {
+                let id = self.add_database(parent_id.as_deref(), "", Vec::new());
+                let page = self.page(&id).expect("just made");
+                vec![Reply::Created(page), self.loaded()]
+            }
+            Call::Database { page_id } => vec![self.database(&page_id)],
+            Call::AddProperty {
+                page_id,
+                name,
+                kind,
+                options,
+            } => {
+                let options = match (kind.as_str(), options) {
+                    (_, Some(o)) => self.with_ids(o),
+                    ("number", None) => serde_json::json!({"format": "decimal"}),
+                    ("select" | "multi_select", None) => serde_json::json!({"options": []}),
+                    _ => serde_json::json!({}),
+                };
+                let id = self.id("PROP");
+                if let Some((props, _)) = self.databases.get_mut(&page_id) {
+                    props.push(Property {
+                        id,
+                        name,
+                        kind,
+                        position: props.len() as i64,
+                        options,
+                    });
+                }
+                vec![self.database(&page_id)]
+            }
+            Call::PatchProperty {
+                page_id,
+                property_id,
+                name,
+                options,
+                position,
+            } => {
+                let options = options.map(|o| self.with_ids(o));
+                if let Some((props, _)) = self.databases.get_mut(&page_id)
+                    && let Some(i) = props.iter().position(|p| p.id == property_id)
+                {
+                    if let Some(n) = name {
+                        props[i].name = n;
+                    }
+                    if let Some(o) = options {
+                        props[i].options = o;
+                    }
+                    if let Some(to) = position {
+                        let p = props.remove(i);
+                        props.insert(to.min(props.len()), p);
+                    }
+                }
+                vec![self.database(&page_id)]
+            }
+            Call::DeleteProperty {
+                page_id,
+                property_id,
+            } => {
+                if let Some((props, _)) = self.databases.get_mut(&page_id) {
+                    props.retain(|p| p.id != property_id);
+                }
+                for s in &mut self.pages {
+                    if let Some(p) = &mut s.page.props {
+                        p.remove(&property_id);
+                    }
+                }
+                vec![self.database(&page_id)]
+            }
+            Call::CreateRecord { page_id, .. } => {
+                self.add_record(&page_id, "", serde_json::Map::new());
+                vec![self.database(&page_id), self.loaded()]
+            }
+            Call::SetProps {
+                page_id,
+                record_id,
+                props,
+            } => {
+                let Some(s) = self.find(&record_id) else {
+                    return vec![Reply::Missing { page_id: record_id }];
+                };
+                let stored = s.page.props.get_or_insert_with(Default::default);
+                for (k, v) in props.as_object().cloned().unwrap_or_default() {
+                    db::set(stored, &k, (!v.is_null()).then_some(v));
+                }
+                let props = stored.clone();
+                vec![Reply::Props {
+                    page_id,
+                    record_id,
+                    props,
+                }]
+            }
+            Call::Create {
                 parent_id, start, ..
             } => {
                 let (icon, content) = match start {
+                    Start::Database => unreachable!("answered above"),
                     Start::Blank => (String::new(), doc::to_json(&doc::empty())),
                     Start::Content { icon, content } => (icon, content),
                     Start::Template(id) => match self.templates.iter().find(|(t, _)| t.id == id) {
@@ -695,6 +952,12 @@ pub fn content_of(fake: &Fake, id: &str) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn databases_behave_as_on_the_server() {
+        let mut fake = Fake::new("c");
+        crate::wiki::db::script("c", |call| fake.answer(call));
+    }
     use crate::wiki::state::Wiki;
 
     /// Runs the wiki's calls against the fake until none are left.

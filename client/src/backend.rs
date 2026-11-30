@@ -609,6 +609,7 @@ mod tests {
             matches!(replies.first(), Some(Reply::Created(p)) if p.icon == "📜"),
             "{replies:?}"
         );
+        crate::wiki::db::script(campaign_id, |call| perform(&host.api, call));
     }
 
     fn join_and_end(dirs: &DataDirs, host: &mut Host, hosting: &Hosting) {

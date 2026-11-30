@@ -42,6 +42,9 @@ pub enum Loading {
 pub struct PageDoc {
     pub id: String,
     pub kind: String,
+    /// A record's database, and its values by property id.
+    pub database: Option<String>,
+    pub props: serde_json::Map<String, serde_json::Value>,
     pub title: String,
     pub icon: String,
     pub cover_asset_id: Option<String>,
@@ -80,6 +83,8 @@ impl PageDoc {
         Self {
             id: id.to_owned(),
             kind: "page".to_owned(),
+            database: None,
+            props: serde_json::Map::new(),
             title: String::new(),
             icon: String::new(),
             cover_asset_id: None,
@@ -175,6 +180,8 @@ pub struct Wiki {
     /// Tree rows shown open.
     pub expanded: HashSet<String>,
     pub pages: HashMap<String, PageDoc>,
+    /// Databases by page id: `None` until the server sends one.
+    pub databases: HashMap<String, Option<crate::wiki::db::Database>>,
     pub search: Search,
     /// The last failure that is not a page's, as an error code.
     pub error: Option<String>,
@@ -199,6 +206,7 @@ impl Wiki {
             loading: false,
             expanded: HashSet::new(),
             pages: HashMap::new(),
+            databases: HashMap::new(),
             search: Search::default(),
             error: None,
             calls: Vec::new(),
@@ -311,6 +319,102 @@ impl Wiki {
             campaign_id: self.campaign_id.clone(),
             parent_id: parent.map(str::to_owned),
             start,
+        });
+    }
+
+    /// Asks for a database once it is shown.
+    pub fn open_database(&mut self, id: &str) {
+        if !self.databases.contains_key(id) {
+            self.databases.insert(id.to_owned(), None);
+            self.calls.push(Call::Database {
+                page_id: id.to_owned(),
+            });
+        }
+    }
+
+    pub fn add_property(&mut self, db: &str, name: &str, kind: &str) {
+        self.calls.push(Call::AddProperty {
+            page_id: db.to_owned(),
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            options: None,
+        });
+    }
+
+    /// Renames, reconfigures or moves a property; shown at once.
+    pub fn patch_property(
+        &mut self,
+        db: &str,
+        property_id: &str,
+        name: Option<String>,
+        options: Option<serde_json::Value>,
+        position: Option<usize>,
+    ) {
+        if let Some(Some(d)) = self.databases.get_mut(db) {
+            if let Some(p) = d.properties.iter_mut().find(|p| p.id == property_id)
+                && let Some(n) = &name
+            {
+                p.name = n.clone();
+            }
+            if let Some(to) = position
+                && let Some(from) = d.properties.iter().position(|p| p.id == property_id)
+            {
+                let p = d.properties.remove(from);
+                d.properties.insert(to.min(d.properties.len()), p);
+            }
+        }
+        self.calls.push(Call::PatchProperty {
+            page_id: db.to_owned(),
+            property_id: property_id.to_owned(),
+            name,
+            options,
+            position,
+        });
+    }
+
+    pub fn delete_property(&mut self, db: &str, property_id: &str) {
+        if let Some(Some(d)) = self.databases.get_mut(db) {
+            d.properties.retain(|p| p.id != property_id);
+        }
+        self.calls.push(Call::DeleteProperty {
+            page_id: db.to_owned(),
+            property_id: property_id.to_owned(),
+        });
+    }
+
+    pub fn add_record(&mut self, db: &str) {
+        self.calls.push(Call::CreateRecord {
+            campaign_id: self.campaign_id.clone(),
+            page_id: db.to_owned(),
+        });
+    }
+
+    /// A record's value, `None` to clear it; shown at once and saved.
+    pub fn set_value(
+        &mut self,
+        db: &str,
+        record_id: &str,
+        property_id: &str,
+        value: Option<serde_json::Value>,
+    ) {
+        use crate::wiki::db;
+        if let Some(Some(d)) = self.databases.get_mut(db)
+            && let Some(r) = d.records.iter_mut().find(|r| r.id == record_id)
+        {
+            db::set(&mut r.props, property_id, value.clone());
+        }
+        if let Some(p) = self.pages.get_mut(record_id) {
+            db::set(&mut p.props, property_id, value.clone());
+        }
+        let mut props = serde_json::Map::new();
+        props.insert(
+            property_id.to_owned(),
+            value.unwrap_or(serde_json::Value::Null),
+        );
+        self.calls.push(Call::SetProps {
+            page_id: db.to_owned(),
+            record_id: record_id.to_owned(),
+            props: serde_json::Value::Object(props),
         });
     }
 
@@ -560,6 +664,13 @@ impl Wiki {
         if let Some(p) = self.pages.get_mut(id) {
             p.rev += 1;
             p.last_edit = Some(Instant::now());
+            // A record's row shows its title as it is typed.
+            if let Some(Some(db)) = p.database.as_ref().and_then(|d| self.databases.get_mut(d))
+                && let Some(r) = db.records.iter_mut().find(|r| r.id == id)
+            {
+                r.title = p.title.clone();
+                r.icon = p.icon.clone();
+            }
             // The tree shows the title as it is typed.
             if let Some(n) = self.tree.iter_mut().find(|n| n.id == id) {
                 n.title = p.title.clone();
@@ -582,7 +693,15 @@ impl Wiki {
     pub fn delete(&mut self, id: &str) {
         for gone in self.subtree(id) {
             self.pages.remove(&gone);
+            self.databases.remove(&gone);
             self.closed.push(gone);
+        }
+        // A record leaves its table at once.
+        for db in self.databases.values_mut().flatten() {
+            db.records.retain(|r| r.id != id);
+        }
+        if self.pages.remove(id).is_some() {
+            self.closed.push(id.to_owned());
         }
         self.calls.push(Call::Delete {
             campaign_id: self.campaign_id.clone(),
@@ -778,6 +897,8 @@ impl Wiki {
                     return;
                 }
                 entry.kind = page.kind;
+                entry.database = page.is_record.then(|| page.parent_id.clone()).flatten();
+                entry.props = page.props.unwrap_or_default();
                 entry.title = page.title;
                 entry.icon = page.icon;
                 entry.cover_asset_id = page.cover_asset_id;
@@ -845,8 +966,28 @@ impl Wiki {
                 }
             }
             Reply::Missing { page_id } => {
+                self.databases.remove(&page_id);
                 if self.pages.remove(&page_id).is_some() {
                     self.closed.push(page_id);
+                }
+            }
+            Reply::Database { page_id, db } => {
+                if self.databases.contains_key(&page_id) {
+                    self.databases.insert(page_id, Some(*db));
+                }
+            }
+            Reply::Props {
+                page_id,
+                record_id,
+                props,
+            } => {
+                if let Some(Some(d)) = self.databases.get_mut(&page_id)
+                    && let Some(r) = d.records.iter_mut().find(|r| r.id == record_id)
+                {
+                    r.props = props.clone();
+                }
+                if let Some(p) = self.pages.get_mut(&record_id) {
+                    p.props = props;
                 }
             }
             Reply::Found {
@@ -989,6 +1130,7 @@ mod tests {
                 "content": [{"type": "text", "text": "Привет"}]}]}),
             tags: Vec::new(),
             refs: Default::default(),
+            props: None,
             path: Vec::new(),
             version,
             updated_at: 0,
@@ -1131,6 +1273,59 @@ mod tests {
             matches!(&links[0], GameLink::Handout { title, blocks } if title == "Таверна" && blocks.len() == 1)
         );
         assert!(matches!(&links[1], GameLink::Handout { blocks, .. } if blocks.is_empty()));
+    }
+
+    #[test]
+    fn database_edits_show_at_once_and_go_to_the_server() {
+        use crate::wiki::db::{Database, Property, Record};
+        let mut w = loaded();
+        w.open_database("d");
+        w.open_database("d");
+        assert_eq!(
+            w.take_calls(),
+            [Call::Database {
+                page_id: "d".into()
+            }]
+        );
+        let db = Database {
+            properties: vec![Property {
+                id: "p".into(),
+                name: "Уровень".into(),
+                kind: "number".into(),
+                position: 0,
+                options: json!({"format": "integer"}),
+            }],
+            views: Vec::new(),
+            records: vec![Record {
+                id: "r".into(),
+                title: "Барон".into(),
+                icon: String::new(),
+                props: Default::default(),
+                tags: Vec::new(),
+                created_at: 0,
+                updated_at: 0,
+            }],
+        };
+        w.apply(Reply::Database {
+            page_id: "d".into(),
+            db: Box::new(db),
+        });
+        w.set_value("d", "r", "p", Some(json!(7)));
+        let d = w.databases["d"].as_ref().unwrap();
+        assert_eq!(d.records[0].props["p"], json!(7));
+        assert!(matches!(
+            &w.take_calls()[..],
+            [Call::SetProps { record_id, props, .. }] if record_id == "r" && props["p"] == json!(7)
+        ));
+        w.patch_property("d", "p", Some("Ранг".into()), None, None);
+        assert_eq!(
+            w.databases["d"].as_ref().unwrap().properties[0].name,
+            "Ранг"
+        );
+        w.delete("r");
+        assert!(w.databases["d"].as_ref().unwrap().records.is_empty());
+        w.delete_property("d", "p");
+        assert!(w.databases["d"].as_ref().unwrap().properties.is_empty());
     }
 
     #[test]
