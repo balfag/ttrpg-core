@@ -577,9 +577,10 @@ type recordJSON struct {
 }
 
 type databaseJSON struct {
-	Properties []propertyJSON `json:"properties"`
-	Views      []viewJSON     `json:"views"`
-	Records    []recordJSON   `json:"records"`
+	Properties []propertyJSON         `json:"properties"`
+	Views      []viewJSON             `json:"views"`
+	Records    []recordJSON           `json:"records"`
+	Refs       map[string]refInfoJSON `json:"refs"`
 }
 
 func newPropertyJSON(p wiki.Property) propertyJSON {
@@ -633,6 +634,7 @@ func (a *api) getWikiDatabase(w http.ResponseWriter, r *http.Request) {
 		Properties: make([]propertyJSON, len(db.Properties)),
 		Views:      make([]viewJSON, len(db.Views)),
 		Records:    make([]recordJSON, len(db.Records)),
+		Refs:       newRefsJSON(db.Refs),
 	}
 	for i, p := range db.Properties {
 		out.Properties[i] = newPropertyJSON(p)

@@ -386,3 +386,45 @@ func TestMigration11KeepsChatAssets(t *testing.T) {
 		t.Error("character values must be an object")
 	}
 }
+
+func TestMigration14ShowsEveryProperty(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	sub, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := loadMigrations(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) < 14 || ms[13].name != "0014_wiki_view_visible.sql" {
+		t.Fatalf("migration 14 = %+v", ms)
+	}
+	if err := applyMigrations(ctx, db, ms[:13]); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO campaign (id, name, created_at) VALUES ('c1', 'n', 1)`,
+		`INSERT INTO wiki_page (id, campaign_id, kind, title, position, content, content_text, version, created_at, updated_at)
+		 VALUES ('db', 'c1', 'database', 'DB', 0, '{}', '', 1, 1, 1)`,
+		`INSERT INTO wiki_property (id, database_page_id, name, type, position) VALUES ('p2', 'db', 'B', 'text', 1)`,
+		`INSERT INTO wiki_property (id, database_page_id, name, type, position) VALUES ('p1', 'db', 'A', 'text', 0)`,
+		`INSERT INTO wiki_view (id, database_page_id, name, kind, config, position)
+		 VALUES ('v1', 'db', 'T', 'table', '{"filters":[],"sorts":[],"visible":[],"widths":{}}', 0)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := applyMigrations(ctx, db, ms); err != nil {
+		t.Fatal(err)
+	}
+	var config string
+	if err := db.QueryRow(`SELECT config FROM wiki_view WHERE id = 'v1'`).Scan(&config); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"filters":[],"sorts":[],"visible":["p1","p2"],"widths":{}}`; config != want {
+		t.Errorf("config = %s, want %s", config, want)
+	}
+}

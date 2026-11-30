@@ -211,3 +211,25 @@ func TestViewCRUD(t *testing.T) {
 	_, err = e.svc.AddView(bg, e.create("", "Plain").ID, "x", ViewTable, nil)
 	wantErr(t, err, ErrNotFound)
 }
+
+func TestNewPropertyShowsInEveryView(t *testing.T) {
+	e := newEnv(t)
+	dbID, _ := e.newDB("DB", NewProperty{Name: "A", Type: PropText})
+	if _, err := e.svc.AddView(bg, dbID, "Cards", ViewCards, json.RawMessage(`{"visible":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.svc.AddProperty(bg, dbID, NewProperty{Name: "B", Type: PropText})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, _ := e.svc.Database(bg, dbID)
+	for _, v := range db.Views {
+		var c viewConfig
+		if err := json.Unmarshal(v.Config, &c); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Visible) == 0 || c.Visible[len(c.Visible)-1] != b.ID {
+			t.Errorf("view %q visible = %v, want it to end with the new property", v.Name, c.Visible)
+		}
+	}
+}

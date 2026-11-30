@@ -332,13 +332,82 @@ impl Wiki {
         }
     }
 
-    pub fn add_property(&mut self, db: &str, name: &str, kind: &str) {
+    pub fn add_property(
+        &mut self,
+        db: &str,
+        name: &str,
+        kind: &str,
+        options: Option<serde_json::Value>,
+    ) {
         self.calls.push(Call::AddProperty {
             page_id: db.to_owned(),
             name: name.to_owned(),
             kind: kind.to_owned(),
-            options: None,
+            options,
         });
+    }
+
+    pub fn add_view(&mut self, db: &str, name: &str, kind: &str) {
+        self.calls.push(Call::AddView {
+            page_id: db.to_owned(),
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+        });
+    }
+
+    /// Renames a view or changes what it shows; shown at once. Drafts of
+    /// filters stay here and are not sent.
+    pub fn patch_view(
+        &mut self,
+        db: &str,
+        view_id: &str,
+        name: Option<String>,
+        config: Option<crate::wiki::db::ViewConfig>,
+    ) {
+        if let Some(Some(d)) = self.databases.get_mut(db)
+            && let Some(v) = d.views.iter_mut().find(|v| v.id == view_id)
+        {
+            if let Some(n) = &name {
+                v.name = n.clone();
+            }
+            if let Some(c) = &config {
+                v.config = serde_json::to_value(c).unwrap_or_default();
+            }
+        }
+        self.calls.push(Call::PatchView {
+            page_id: db.to_owned(),
+            view_id: view_id.to_owned(),
+            name,
+            config: config.map(|c| c.to_json()),
+            position: None,
+        });
+    }
+
+    /// Removes a view, but never the last one.
+    pub fn delete_view(&mut self, db: &str, view_id: &str) {
+        if let Some(Some(d)) = self.databases.get_mut(db) {
+            if d.views.len() < 2 {
+                return;
+            }
+            d.views.retain(|v| v.id != view_id);
+        }
+        self.calls.push(Call::DeleteView {
+            page_id: db.to_owned(),
+            view_id: view_id.to_owned(),
+        });
+    }
+
+    /// What a link just picked is called, until the database comes again.
+    pub fn name_ref(&mut self, db: &str, key: &str, label: &str) {
+        if let Some(Some(d)) = self.databases.get_mut(db) {
+            d.refs.insert(
+                key.to_owned(),
+                crate::wiki::net::RefInfo {
+                    label: label.to_owned(),
+                    exists: true,
+                },
+            );
+        }
     }
 
     /// Renames, reconfigures or moves a property; shown at once.
@@ -1295,7 +1364,16 @@ mod tests {
                 position: 0,
                 options: json!({"format": "integer"}),
             }],
-            views: Vec::new(),
+            views: ["v1", "v2"]
+                .into_iter()
+                .map(|id| crate::wiki::db::View {
+                    id: id.into(),
+                    name: "Таблица".into(),
+                    kind: "table".into(),
+                    position: 0,
+                    config: json!({"filters": [], "sorts": [], "visible": ["p"], "widths": {}}),
+                })
+                .collect(),
             records: vec![Record {
                 id: "r".into(),
                 title: "Барон".into(),
@@ -1305,6 +1383,7 @@ mod tests {
                 created_at: 0,
                 updated_at: 0,
             }],
+            refs: Default::default(),
         };
         w.apply(Reply::Database {
             page_id: "d".into(),
@@ -1326,6 +1405,35 @@ mod tests {
         assert!(w.databases["d"].as_ref().unwrap().records.is_empty());
         w.delete_property("d", "p");
         assert!(w.databases["d"].as_ref().unwrap().properties.is_empty());
+
+        // A view's draft filter shows here but is not sent.
+        use crate::wiki::db::{Column, Filter};
+        let mut cfg = w.databases["d"].as_ref().unwrap().views[0].config();
+        cfg.filters.push(Filter {
+            on: Column::Field("title".into()),
+            op: "contains".into(),
+            value: None,
+        });
+        w.take_calls();
+        w.patch_view("d", "v1", Some("Все".into()), Some(cfg));
+        let view = &w.databases["d"].as_ref().unwrap().views[0];
+        assert_eq!(view.name, "Все");
+        assert_eq!(view.config().filters.len(), 1);
+        assert!(matches!(
+            &w.take_calls()[..],
+            [Call::PatchView { config: Some(c), .. }] if c["filters"] == json!([])
+        ));
+        // The last view stays.
+        w.delete_view("d", "v1");
+        w.delete_view("d", "v2");
+        assert_eq!(w.databases["d"].as_ref().unwrap().views.len(), 1);
+        assert_eq!(w.take_calls().len(), 1);
+
+        w.name_ref("d", "scene:s", "Склеп");
+        assert_eq!(
+            w.databases["d"].as_ref().unwrap().refs["scene:s"].label,
+            "Склеп"
+        );
     }
 
     #[test]

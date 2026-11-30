@@ -15,6 +15,34 @@ struct Stored {
     deleted_at: Option<i64>,
 }
 
+/// Scenes and tokens of the preview, for game links: kind, id, name, detail.
+const GAME: [(&str, &str, &str, &str); 4] = [
+    (
+        "scene",
+        "SCENEAAAAAAAAAAAAAAAAAAAA1",
+        "Таверна «Пьяный гусь»",
+        "сцена",
+    ),
+    (
+        "scene",
+        "SCENEAAAAAAAAAAAAAAAAAAAA2",
+        "Замок на скале",
+        "сцена",
+    ),
+    (
+        "token",
+        "TOKENAAAAAAAAAAAAAAAAAAAA1",
+        "Барон Мирты",
+        "фишка · Замок на скале",
+    ),
+    (
+        "token",
+        "TOKENAAAAAAAAAAAAAAAAAAAA2",
+        "Стражник",
+        "фишка · Замок на скале",
+    ),
+];
+
 pub struct Fake {
     campaign_id: String,
     pages: Vec<Stored>,
@@ -185,6 +213,42 @@ impl Fake {
             props.insert(ids[3].clone(), serde_json::json!(place));
             fake.add_record(&npcs, title, props);
         }
+        // The same records as cards, the strongest first.
+        let level = ids[1].clone();
+        if let Some((_, views)) = fake.databases.get_mut(&npcs) {
+            let mut cards = views[0].clone();
+            cards.id = "VIEWAAAAAAAAAAAAAAAAAAAAA2".into();
+            cards.name = "Карточки".into();
+            cards.kind = "cards".into();
+            cards.position = 1;
+            cards.config["sorts"] = serde_json::json!([{"propertyId": level, "dir": "desc"}]);
+            views.push(cards);
+        }
+        let quests = fake.add_database(
+            Some(&people),
+            "Задания",
+            vec![
+                (
+                    "Заказчик",
+                    "relation",
+                    serde_json::json!({ "targetDatabaseId": npcs }),
+                ),
+                ("Где", "game_link", serde_json::json!({})),
+            ],
+        );
+        let quest_props: Vec<String> = fake.databases[&quests]
+            .0
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        let widow = fake.records(&npcs)[0].page.id.clone();
+        let mut props = serde_json::Map::new();
+        props.insert(quest_props[0].clone(), serde_json::json!([widow]));
+        props.insert(
+            quest_props[1].clone(),
+            serde_json::json!([{"kind": GAME[0].0, "id": GAME[0].1}]),
+        );
+        fake.add_record(&quests, "Пропавший бочонок", props);
         fake.set_tags(&world, &["Побережье", "Локация"]);
         fake.set_tags(&city, &["Мирта", "Локация"]);
         fake.set_tags(&tavern, &["Мирта", "Локация", "Таверна"]);
@@ -455,7 +519,7 @@ impl Fake {
                 page_id: id.to_owned(),
             };
         };
-        let records = self
+        let records: Vec<db::Record> = self
             .records(id)
             .into_iter()
             .map(|s| db::Record {
@@ -473,9 +537,51 @@ impl Fake {
             db: Box::new(Database {
                 properties: properties.clone(),
                 views: views.clone(),
+                refs: self.link_names(&records, properties),
                 records,
             }),
         }
+    }
+
+    /// What the records' relations and game links are called.
+    fn link_names(
+        &self,
+        records: &[db::Record],
+        properties: &[Property],
+    ) -> std::collections::HashMap<String, RefInfo> {
+        let mut out = std::collections::HashMap::new();
+        for r in records {
+            for p in properties {
+                let Some(list) = r.props.get(&p.id).and_then(|v| v.as_array()) else {
+                    continue;
+                };
+                for v in list {
+                    let (kind, id) = match p.kind.as_str() {
+                        "relation" => ("page", v.as_str().unwrap_or_default()),
+                        "game_link" => (
+                            v["kind"].as_str().unwrap_or_default(),
+                            v["id"].as_str().unwrap_or_default(),
+                        ),
+                        _ => continue,
+                    };
+                    let label = if kind == "page" {
+                        self.live()
+                            .find(|s| s.page.id == id)
+                            .map(|s| s.page.title.clone())
+                    } else {
+                        GAME.iter().find(|g| g.1 == id).map(|g| g.2.to_owned())
+                    };
+                    out.insert(
+                        format!("{kind}:{id}"),
+                        RefInfo {
+                            exists: label.is_some(),
+                            label: label.unwrap_or_default(),
+                        },
+                    );
+                }
+            }
+        }
+        out
     }
 
     /// A database page with a table view and these properties.
@@ -489,7 +595,7 @@ impl Fake {
         if let Some(s) = self.find(&id) {
             s.page.kind = "database".into();
         }
-        let props = properties
+        let props: Vec<Property> = properties
             .into_iter()
             .map(|(name, kind, options)| Property {
                 id: self.id("PROP"),
@@ -499,12 +605,15 @@ impl Fake {
                 options,
             })
             .collect();
+        let visible: Vec<&String> = props.iter().map(|p: &Property| &p.id).collect();
         let view = View {
             id: self.id("VIEW"),
             name: "Таблица".into(),
             kind: "table".into(),
             position: 0,
-            config: serde_json::json!({}),
+            config: serde_json::json!({
+                "filters": [], "sorts": [], "visible": visible, "widths": {}
+            }),
         };
         self.databases.insert(id.clone(), (props, vec![view]));
         id
@@ -586,7 +695,12 @@ impl Fake {
                     _ => serde_json::json!({}),
                 };
                 let id = self.id("PROP");
-                if let Some((props, _)) = self.databases.get_mut(&page_id) {
+                if let Some((props, views)) = self.databases.get_mut(&page_id) {
+                    for v in views.iter_mut() {
+                        if let Some(list) = v.config["visible"].as_array_mut() {
+                            list.push(serde_json::json!(id));
+                        }
+                    }
                     props.push(Property {
                         id,
                         name,
@@ -625,13 +739,65 @@ impl Fake {
                 page_id,
                 property_id,
             } => {
-                if let Some((props, _)) = self.databases.get_mut(&page_id) {
+                if let Some((props, views)) = self.databases.get_mut(&page_id) {
                     props.retain(|p| p.id != property_id);
+                    for v in views.iter_mut() {
+                        if let Some(list) = v.config["visible"].as_array_mut() {
+                            list.retain(|x| x.as_str() != Some(property_id.as_str()));
+                        }
+                    }
                 }
                 for s in &mut self.pages {
                     if let Some(p) = &mut s.page.props {
                         p.remove(&property_id);
                     }
+                }
+                vec![self.database(&page_id)]
+            }
+            Call::AddView {
+                page_id,
+                name,
+                kind,
+            } => {
+                let id = self.id("VIEW");
+                if let Some((props, views)) = self.databases.get_mut(&page_id) {
+                    let visible: Vec<&str> = props.iter().map(|p| p.id.as_str()).collect();
+                    views.push(View {
+                        id,
+                        name,
+                        kind,
+                        position: views.len() as i64,
+                        config: serde_json::json!({
+                            "filters": [], "sorts": [], "visible": visible, "widths": {}
+                        }),
+                    });
+                }
+                vec![self.database(&page_id)]
+            }
+            Call::PatchView {
+                page_id,
+                view_id,
+                name,
+                config,
+                ..
+            } => {
+                if let Some((_, views)) = self.databases.get_mut(&page_id)
+                    && let Some(v) = views.iter_mut().find(|v| v.id == view_id)
+                {
+                    if let Some(n) = name {
+                        v.name = n;
+                    }
+                    if let Some(c) = config {
+                        v.config = c;
+                    }
+                }
+                Vec::new()
+            }
+            Call::DeleteView { page_id, view_id } => {
+                if let Some((_, views)) = self.databases.get_mut(&page_id)
+                    && views.len() > 1
+                {
+                    views.retain(|v| v.id != view_id);
                 }
                 vec![self.database(&page_id)]
             }
@@ -784,6 +950,15 @@ impl Fake {
             }
             Call::Mentions { query, seq, .. } => {
                 let q = query.to_lowercase();
+                let game = GAME
+                    .iter()
+                    .filter(|g| g.2.to_lowercase().contains(&q))
+                    .map(|g| MentionHit {
+                        kind: g.0.into(),
+                        id: g.1.into(),
+                        label: g.2.into(),
+                        detail: g.3.into(),
+                    });
                 let hits = self
                     .live()
                     .filter(|s| s.page.title.to_lowercase().contains(&q))
@@ -799,6 +974,8 @@ impl Fake {
                             .collect::<Vec<_>>()
                             .join(" / "),
                     })
+                    .chain(game)
+                    .take(20)
                     .collect();
                 vec![Reply::MentionsFound { seq, hits }]
             }

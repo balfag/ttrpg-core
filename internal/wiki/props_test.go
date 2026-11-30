@@ -430,6 +430,17 @@ func TestRelationLinks(t *testing.T) {
 		t.Errorf("scene ref = %+v", ref)
 	}
 
+	// The database names what its records' values point to, mentions aside.
+	e.exec(`INSERT INTO wiki_link (page_id, target_kind, target_id, source) VALUES (?, 'page', ?, 'mention')`, quest.ID, otherRec.ID)
+	db, err := e.svc.Database(bg, dbID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref := db.Refs["page:"+boss.ID]; !ref.Exists || ref.Label != "Boss" || len(db.Refs) != 2 {
+		t.Errorf("database refs = %+v", db.Refs)
+	}
+	e.exec(`DELETE FROM wiki_link WHERE page_id = ? AND source = 'mention'`, quest.ID)
+
 	// Mentions in the content are not touched by property updates.
 	e.exec(`INSERT INTO wiki_link (page_id, target_kind, target_id, source) VALUES (?, 'page', ?, 'mention')`, quest.ID, otherRec.ID)
 	if _, err := e.setProps(quest.ID, map[string]string{giver.ID: `null`}); err != nil {

@@ -262,6 +262,24 @@ pub enum Call {
         campaign_id: String,
         page_id: String,
     },
+    /// A view at the end; the database is sent again.
+    AddView {
+        page_id: String,
+        name: String,
+        kind: String,
+    },
+    /// Shown at once; the database is sent again only if refused.
+    PatchView {
+        page_id: String,
+        view_id: String,
+        name: Option<String>,
+        config: Option<Value>,
+        position: Option<usize>,
+    },
+    DeleteView {
+        page_id: String,
+        view_id: String,
+    },
     /// Values of a record by property id; a null removes one.
     SetProps {
         page_id: String,
@@ -618,6 +636,41 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
             property_id,
         } => {
             let path = format!("/api/wiki/properties/{property_id}");
+            changed(api, &page_id, api.json("DELETE", &path, None))
+        }
+        Call::AddView {
+            page_id,
+            name,
+            kind,
+        } => {
+            let body = json!({ "name": name, "kind": kind });
+            let path = format!("/api/wiki/databases/{page_id}/views");
+            changed(api, &page_id, api.json("POST", &path, Some(&body)))
+        }
+        Call::PatchView {
+            page_id,
+            view_id,
+            name,
+            config,
+            position,
+        } => {
+            let mut body = json!({});
+            if let Some(n) = name {
+                body["name"] = json!(n);
+            }
+            if let Some(c) = config {
+                body["config"] = c;
+            }
+            if let Some(p) = position {
+                body["position"] = json!(p);
+            }
+            match api.json("PATCH", &format!("/api/wiki/views/{view_id}"), Some(&body)) {
+                Ok(_) => Vec::new(),
+                Err(err) => changed(api, &page_id, Err(err)),
+            }
+        }
+        Call::DeleteView { page_id, view_id } => {
+            let path = format!("/api/wiki/views/{view_id}");
             changed(api, &page_id, api.json("DELETE", &path, None))
         }
         Call::CreateRecord {
