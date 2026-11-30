@@ -337,6 +337,15 @@ impl Live {
         };
     }
 
+    /// Rolls a formula from a wiki page: `visibility` is `public`, `gm`
+    /// or `blind`.
+    pub fn roll(&mut self, formula: &str, visibility: &str, label: &str) {
+        let _ = self.command(
+            "roll.request",
+            json!({ "formula": formula, "visibility": visibility, "label": label }),
+        );
+    }
+
     pub fn create_character(&mut self, name: &str, values: &Values) {
         self.command(
             "character.create",

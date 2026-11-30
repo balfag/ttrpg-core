@@ -6,14 +6,21 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use super::doc::{self, Node};
+use super::inline;
 use super::net::{
-    Call, Hit, PageRef, Reply, SavePage, Start, Tag, TagCount, Template, TrashItem, TreeNode,
+    Call, Hit, MentionHit, PageRef, RefInfo, Reply, SavePage, Start, Tag, TagCount, Template,
+    TrashItem, TreeNode,
 };
+use crate::i18n::Key;
 
 /// Pause after the last edit before a page is saved.
 pub const SAVE_DELAY: Duration = Duration::from_secs(1);
 /// Pause after the last keystroke in the search field before it searches.
 pub const SEARCH_DELAY: Duration = Duration::from_millis(250);
+/// Pause after the last keystroke after `@` before it searches.
+pub const MENTION_DELAY: Duration = Duration::from_millis(150);
+/// How long a note under the page header stays.
+pub const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// Longest title the server takes.
 pub const MAX_TITLE: usize = 200;
 /// Most tags a page carries, and the longest tag name.
@@ -43,6 +50,10 @@ pub struct PageDoc {
     pub blocks: Vec<Node>,
     /// Saved at once, apart from the content.
     pub tags: Vec<Tag>,
+    /// What the page mentions, by "kind:id", as the server last named it.
+    pub refs: HashMap<String, RefInfo>,
+    /// The pages that mention this one, once asked.
+    pub backlinks: Option<Vec<PageRef>>,
     pub loading: Loading,
     /// Edits count up; `saved` is the count the server has.
     rev: u64,
@@ -76,6 +87,8 @@ impl PageDoc {
             version: 0,
             blocks: doc::empty(),
             tags: Vec::new(),
+            refs: HashMap::new(),
+            backlinks: None,
             loading: Loading::Pending,
             rev: 0,
             saved: 0,
@@ -112,6 +125,32 @@ pub struct Search {
     typed: Option<Instant>,
 }
 
+/// The `@` menu's search and its last answer.
+#[derive(Debug, Clone, Default)]
+pub struct MentionSearch {
+    /// The page whose `@` menu asks.
+    pub page: Option<String>,
+    pub query: String,
+    pub hits: Vec<MentionHit>,
+    /// The query the hits are for.
+    pub shown: Option<String>,
+    seq: u64,
+    typed: Option<Instant>,
+}
+
+/// A mention or a roll clicked on a page, for the table to act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameLink {
+    Scene(String),
+    Token(String),
+    /// `visibility` is `gm`, `public` or `blind`; `label` the page's title.
+    Roll {
+        formula: String,
+        visibility: String,
+        label: String,
+    },
+}
+
 pub struct Wiki {
     pub campaign_id: String,
     pub tree: Vec<TreeNode>,
@@ -119,6 +158,11 @@ pub struct Wiki {
     /// The campaign's tags by name, and the GM's templates.
     pub tags: Vec<TagCount>,
     pub templates: Vec<Template>,
+    pub mention: MentionSearch,
+    /// Scenes, tokens and rolls clicked on pages, for the table.
+    links: Vec<GameLink>,
+    /// A note under the page header, until it is old.
+    pub notice: Option<(Key, Instant)>,
     /// A rename hit another tag's name: the GM confirms the merge.
     pub tag_taken: Option<(String, String)>,
     pub loaded: bool,
@@ -143,6 +187,9 @@ impl Wiki {
             tags: Vec::new(),
             templates: Vec::new(),
             tag_taken: None,
+            mention: MentionSearch::default(),
+            links: Vec::new(),
+            notice: None,
             loaded: false,
             loading: false,
             expanded: HashSet::new(),
@@ -229,6 +276,9 @@ impl Wiki {
             self.calls.push(Call::Open {
                 page_id: id.to_owned(),
             });
+            self.calls.push(Call::Backlinks {
+                page_id: id.to_owned(),
+            });
         }
         // Its parents open in the tree.
         let mut parent = self
@@ -257,6 +307,77 @@ impl Wiki {
             parent_id: parent.map(str::to_owned),
             start,
         });
+    }
+
+    /// What was typed after `@` on a page: searched after a pause.
+    pub fn ask_mentions(&mut self, page_id: &str, query: &str) {
+        let fresh = self.mention.page.as_deref() != Some(page_id);
+        if fresh || self.mention.query != query {
+            if fresh {
+                self.end_mentions(None);
+                self.mention.page = Some(page_id.to_owned());
+            }
+            self.mention.query = query.to_owned();
+            self.mention.typed = Some(Instant::now());
+            // An answer to an older query is not this one's.
+            self.mention.seq += 1;
+        }
+    }
+
+    /// The `@` menu of a page (any, for `None`) closed: the next one starts
+    /// afresh.
+    pub fn end_mentions(&mut self, page_id: Option<&str>) {
+        if page_id.is_some_and(|p| self.mention.page.as_deref() != Some(p)) {
+            return;
+        }
+        self.mention = MentionSearch {
+            seq: self.mention.seq + 1,
+            ..Default::default()
+        };
+    }
+
+    /// A mention clicked on a page: a page opens; a scene or a token goes to
+    /// the table.
+    pub fn follow(&mut self, kind: &str, id: &str) {
+        match kind {
+            "page" => {
+                if self.tree.iter().any(|n| n.id == id) {
+                    self.open(id);
+                } else {
+                    self.note(Key::WikiMentionGone);
+                }
+            }
+            "scene" => self.links.push(GameLink::Scene(id.to_owned())),
+            "token" => self.links.push(GameLink::Token(id.to_owned())),
+            _ => {}
+        }
+    }
+
+    /// A roll clicked on a page, labelled with its title.
+    pub fn roll(&mut self, page_id: &str, formula: &str, visibility: &str) {
+        let (title, _) = self.title(page_id);
+        self.links.push(GameLink::Roll {
+            formula: formula.to_owned(),
+            visibility: visibility.to_owned(),
+            label: title.trim().to_owned(),
+        });
+    }
+
+    /// What pages asked of the table.
+    pub fn take_links(&mut self) -> Vec<GameLink> {
+        std::mem::take(&mut self.links)
+    }
+
+    /// Shows a note under the page header for a while.
+    pub fn note(&mut self, key: Key) {
+        self.notice = Some((key, Instant::now()));
+    }
+
+    /// The note to show now, if it is fresh.
+    pub fn notice_now(&self) -> Option<Key> {
+        self.notice
+            .filter(|(_, at)| at.elapsed() < NOTICE_FOR)
+            .map(|(k, _)| k)
     }
 
     /// Adds a tag to a page; a name it has (in any case) is not added twice.
@@ -483,6 +604,9 @@ impl Wiki {
         self.calls.push(Call::Open {
             page_id: id.to_owned(),
         });
+        self.calls.push(Call::Backlinks {
+            page_id: id.to_owned(),
+        });
     }
 
     /// The GM's edits are saved over the newer version.
@@ -517,6 +641,7 @@ impl Wiki {
                 self.calls.push(save_call(p, false));
             }
         }
+        self.tick_mentions(now);
         if let Some(t) = self.search.typed
             && now - t >= SEARCH_DELAY
         {
@@ -540,6 +665,20 @@ impl Wiki {
         }
     }
 
+    fn tick_mentions(&mut self, now: Instant) {
+        if let Some(t) = self.mention.typed
+            && now - t >= MENTION_DELAY
+        {
+            self.mention.typed = None;
+            self.mention.seq += 1;
+            self.calls.push(Call::Mentions {
+                campaign_id: self.campaign_id.clone(),
+                query: self.mention.query.trim().to_owned(),
+                seq: self.mention.seq,
+            });
+        }
+    }
+
     /// How long until the next due save or search, to wake up for it.
     pub fn wait(&self) -> Option<Duration> {
         let now = Instant::now();
@@ -555,7 +694,15 @@ impl Wiki {
             .search
             .typed
             .map(|t| SEARCH_DELAY.saturating_sub(now - t));
-        saves.chain(search).min()
+        let mention = self
+            .mention
+            .typed
+            .map(|t| MENTION_DELAY.saturating_sub(now - t));
+        let notice = self
+            .notice
+            .map(|(_, at)| NOTICE_FOR.saturating_sub(at.elapsed()))
+            .filter(|d| !d.is_zero());
+        saves.chain(search).chain(mention).chain(notice).min()
     }
 
     /// Whether every edit is on the server.
@@ -619,8 +766,20 @@ impl Wiki {
                 entry.path = page.path;
                 entry.version = page.version;
                 entry.tags = page.tags;
+                entry.refs = page.refs;
                 match blocks {
-                    Ok(b) => {
+                    Ok(mut b) => {
+                        // Mentions show what their objects are called now.
+                        let refs = &entry.refs;
+                        doc::each_text(&mut b, &mut |t| {
+                            if t.contains("@[") {
+                                *t = inline::relabel(t, |kind, id| {
+                                    refs.get(&format!("{kind}:{id}"))
+                                        .filter(|r| r.exists)
+                                        .map(|r| r.label.clone())
+                                });
+                            }
+                        });
                         entry.blocks = b;
                         entry.loading = Loading::Ready;
                     }
@@ -637,12 +796,28 @@ impl Wiki {
                 self.apply(Reply::Opened(page));
                 self.opened.push(id);
             }
-            Reply::Saved { page_id, version } => {
+            Reply::Saved {
+                page_id,
+                version,
+                refs,
+            } => {
                 if let Some(p) = self.pages.get_mut(&page_id)
                     && let Some(rev) = p.in_flight.take()
                 {
                     p.version = version;
                     p.saved = rev;
+                    p.refs = refs;
+                }
+            }
+            Reply::MentionsFound { seq, hits } => {
+                if seq == self.mention.seq {
+                    self.mention.hits = hits;
+                    self.mention.shown = Some(self.mention.query.trim().to_owned());
+                }
+            }
+            Reply::Backlinks { page_id, pages } => {
+                if let Some(p) = self.pages.get_mut(&page_id) {
+                    p.backlinks = Some(pages);
                 }
             }
             Reply::Conflict { page_id } => {
@@ -795,6 +970,7 @@ mod tests {
             content: json!({"type": "doc", "content": [{"type": "paragraph",
                 "content": [{"type": "text", "text": "Привет"}]}]}),
             tags: Vec::new(),
+            refs: Default::default(),
             path: Vec::new(),
             version,
             updated_at: 0,
@@ -850,7 +1026,10 @@ mod tests {
         let mut w = loaded();
         w.open("a1");
         w.open("a1");
-        assert_eq!(w.take_calls().len(), 1);
+        // The page and the pages that mention it, once.
+        let calls = w.take_calls();
+        assert_eq!(calls.len(), 2);
+        assert!(matches!(&calls[1], Call::Backlinks { page_id } if page_id == "a1"));
         assert_eq!(w.take_opened(), ["a1", "a1"]);
         assert!(w.expanded.contains("a"));
         w.apply(Reply::Opened(page("a1", 3)));
@@ -858,6 +1037,74 @@ mod tests {
         assert_eq!(p.loading, Loading::Ready);
         assert_eq!(p.version, 3);
         assert_eq!(w.title("a1").0, "Таверна");
+    }
+
+    #[test]
+    fn mentions_are_searched_after_a_pause_and_take_current_names() {
+        let mut w = loaded();
+        w.open("a");
+        w.take_calls();
+        let mut p = page("a", 1);
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        p.content = json!({"type": "doc", "content": [{"type": "paragraph", "content": [
+            {"type": "mention", "attrs": {"kind": "page", "id": id, "label": "Старое"}},
+            {"type": "text", "text": " "},
+            {"type": "inlineRoll", "attrs": {"formula": "1d20"}}]}]});
+        p.refs.insert(
+            format!("page:{id}"),
+            crate::wiki::net::RefInfo {
+                label: "Новое".into(),
+                exists: true,
+            },
+        );
+        w.apply(Reply::Opened(p));
+        let crate::wiki::doc::Block::Paragraph(text) = &w.pages["a"].blocks[0].block else {
+            panic!("a paragraph");
+        };
+        assert!(text.starts_with(&format!("@[Новое](page:{id})")), "{text}");
+
+        // `@` typing waits for a pause; an older answer is dropped.
+        let waited = |w: &mut Wiki| w.mention.typed = Instant::now().checked_sub(MENTION_DELAY);
+        w.ask_mentions("a", "та");
+        w.tick(true);
+        assert!(w.take_calls().is_empty(), "too soon");
+        waited(&mut w);
+        w.tick(true);
+        let calls = w.take_calls();
+        let Some(Call::Mentions { seq: old, .. }) = calls.first().cloned() else {
+            panic!("a search: {calls:?}");
+        };
+        w.ask_mentions("a", "тав");
+        w.apply(Reply::MentionsFound {
+            seq: old,
+            hits: Vec::new(),
+        });
+        assert_eq!(w.mention.shown, None);
+        waited(&mut w);
+        w.tick(true);
+        let Some(Call::Mentions { seq, query, .. }) = w.take_calls().first().cloned() else {
+            panic!("a second search");
+        };
+        assert_eq!(query, "тав");
+        w.apply(Reply::MentionsFound {
+            seq,
+            hits: Vec::new(),
+        });
+        assert_eq!(w.mention.shown.as_deref(), Some("тав"));
+        // Another page's editor does not close this menu.
+        w.end_mentions(Some("b"));
+        assert_eq!(w.mention.page.as_deref(), Some("a"));
+        w.end_mentions(Some("a"));
+        assert_eq!(w.mention.page, None);
+
+        // Scenes, tokens and rolls go to the table; a gone page is a note.
+        w.follow("scene", "s1");
+        w.roll("a", "1d20", "gm");
+        w.follow("page", "zzz");
+        assert_eq!(w.notice_now(), Some(Key::WikiMentionGone));
+        let links = w.take_links();
+        assert_eq!(links.len(), 2);
+        assert!(matches!(&links[1], GameLink::Roll { label, .. } if label == "Таверна"));
     }
 
     #[test]
@@ -886,6 +1133,7 @@ mod tests {
         w.apply(Reply::Saved {
             page_id: "a".into(),
             version: 2,
+            refs: Default::default(),
         });
         assert!(w.pages["a"].dirty());
         w.tick(true);
@@ -894,6 +1142,7 @@ mod tests {
         w.apply(Reply::Saved {
             page_id: "a".into(),
             version: 3,
+            refs: Default::default(),
         });
         assert!(w.all_saved());
         assert_eq!(w.pages["a"].save_state(), SaveState::Saved);
@@ -953,7 +1202,11 @@ mod tests {
         w.delete("a");
         assert_eq!(w.take_closed(), ["a", "a1"]);
         assert!(w.pages.is_empty());
-        assert!(matches!(&w.take_calls()[1], Call::Delete { page_id, .. } if page_id == "a"));
+        assert!(
+            w.take_calls()
+                .iter()
+                .any(|c| matches!(c, Call::Delete { page_id, .. } if page_id == "a"))
+        );
         // A page that is gone closes too.
         w.open("b");
         w.apply(Reply::Missing {

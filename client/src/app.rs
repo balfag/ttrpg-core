@@ -27,7 +27,7 @@ use crate::ui::table::{Table, TableAction};
 use crate::ui::workspace::{Panel, Role, Workspace};
 use crate::ui::{chrome, systems, widgets};
 use crate::wiki::preview::Fake;
-use crate::wiki::state::Wiki;
+use crate::wiki::state::{GameLink, Wiki};
 
 /// Screen shown in the main panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -803,6 +803,64 @@ impl App {
         }
     }
 
+    /// Scenes, tokens and rolls clicked on wiki pages go to the GM's game.
+    fn follow_wiki_links(&mut self) {
+        let Some(wiki) = &mut self.wiki else { return };
+        let links = wiki.take_links();
+        if links.is_empty() {
+            return;
+        }
+        let here = self.gm_campaign.is_some()
+            && self.gm_campaign.as_ref() == self.table.as_ref().map(|t| &t.campaign_id);
+        let live = self
+            .gm_live
+            .as_mut()
+            .filter(|l| here && l.link == crate::ui::play::Link::Online);
+        let Some(live) = live else {
+            let key = if links.iter().any(|l| matches!(l, GameLink::Roll { .. })) {
+                Key::WikiRollDuringGame
+            } else {
+                Key::WikiDuringGame
+            };
+            wiki.note(key);
+            return;
+        };
+        for link in links {
+            match link {
+                GameLink::Roll {
+                    formula,
+                    visibility,
+                    label,
+                } => live.live.roll(&formula, &visibility, &label),
+                GameLink::Scene(id) => {
+                    if live.map.scenes.iter().any(|s| s.id == id) {
+                        live.view(&id);
+                        self.screen = Screen::Game;
+                        self.gm_space.open(Panel::Map);
+                    } else {
+                        wiki.note(Key::WikiMentionGone);
+                    }
+                }
+                GameLink::Token(id) => {
+                    let token = live
+                        .map
+                        .scene
+                        .as_ref()
+                        .and_then(|s| s.tokens.iter().find(|t| t.id == id));
+                    match token {
+                        Some(t) => {
+                            self.game.map.look_at = Some(egui::pos2(t.x, t.y));
+                            self.game.map.selected = Some(id);
+                            self.screen = Screen::Game;
+                            self.gm_space.open(Panel::Map);
+                        }
+                        None => wiki.note(Key::WikiTokenOtherScene),
+                    }
+                }
+            }
+        }
+    }
+
     fn host_action(&mut self, action: HostAction) {
         let Source::Server { backend, .. } = &self.source else {
             return;
@@ -1018,6 +1076,7 @@ impl eframe::App for App {
         self.main_panel(ui);
         self.flush_saves(self.screen != Screen::Game);
         self.flush_wiki(false);
+        self.follow_wiki_links();
         self.dialog(&ctx);
         self.join_dialog(&ctx);
         chrome::handle_resize(&ctx);

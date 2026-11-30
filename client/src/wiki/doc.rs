@@ -111,6 +111,36 @@ impl Cell {
     }
 }
 
+/// Calls `f` on every text written as markup, nested blocks too; code is
+/// not markup.
+pub fn each_text(nodes: &mut [Node], f: &mut impl FnMut(&mut String)) {
+    for n in nodes {
+        match &mut n.block {
+            Block::Paragraph(t) | Block::Heading { text: t, .. } => f(t),
+            Block::List { items, .. } => {
+                for i in items {
+                    each_text(&mut i.blocks, f);
+                }
+            }
+            Block::Quote(blocks) | Block::Callout { blocks, .. } => each_text(blocks, f),
+            Block::Details {
+                summary, blocks, ..
+            } => {
+                f(summary);
+                each_text(blocks, f);
+            }
+            Block::Table(rows) => {
+                for row in rows {
+                    for cell in row {
+                        each_text(&mut cell.blocks, f);
+                    }
+                }
+            }
+            Block::Rule | Block::Code { .. } | Block::Image { .. } => {}
+        }
+    }
+}
+
 /// An empty page: one empty paragraph, as the schema wants at least a block.
 pub fn empty() -> Vec<Node> {
     vec![Node::new(Block::Paragraph(String::new()))]
