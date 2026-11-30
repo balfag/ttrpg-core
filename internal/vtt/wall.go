@@ -3,10 +3,10 @@ package vtt
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/balfag/ttrpg-core/internal/ws"
 	"github.com/balfag/ttrpg-core/internal/ws/protocol"
@@ -220,22 +220,27 @@ func (s *Service) DeleteWalls(ctx context.Context, campaignID string, in protoco
 		if err != nil {
 			return err
 		}
-		args := make([]any, 0, len(in.WallIDs)+1)
-		args = append(args, in.SceneID)
 		seen := map[string]bool{}
 		for _, id := range in.WallIDs {
 			if seen[id] {
 				return invalid("wallIds must not repeat")
 			}
 			seen[id] = true
-			args = append(args, id)
 		}
-		marks := strings.TrimSuffix(strings.Repeat("?, ", len(in.WallIDs)), ", ")
-		r, err := tx.ExecContext(ctx, `DELETE FROM wall WHERE scene_id = ? AND id IN (`+marks+`)`, args...)
+		ids, err := json.Marshal(in.WallIDs)
+		if err != nil {
+			return fmt.Errorf("encode wall ids: %w", err)
+		}
+		r, err := tx.ExecContext(ctx,
+			`DELETE FROM wall WHERE scene_id = ? AND id IN (SELECT value FROM json_each(?))`, in.SceneID, string(ids))
 		if err != nil {
 			return fmt.Errorf("delete walls: %w", err)
 		}
-		if n, err := r.RowsAffected(); err != nil || int(n) != len(in.WallIDs) {
+		n, err := r.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("delete walls: %w", err)
+		}
+		if int(n) != len(in.WallIDs) {
 			return ErrNotFound
 		}
 		for _, id := range in.WallIDs {
