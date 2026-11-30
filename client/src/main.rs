@@ -22,6 +22,7 @@ mod settings;
 mod system;
 mod theme;
 mod ui;
+mod wiki;
 
 use anyhow::{Context, Result, anyhow};
 use eframe::egui;

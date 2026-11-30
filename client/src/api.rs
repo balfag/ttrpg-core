@@ -362,6 +362,33 @@ impl Api {
         read_json(resp)
     }
 
+    /// Any JSON request: the answer's JSON, or `Null` for an empty one.
+    pub fn json(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let url = format!("{}{path}", self.base);
+        let resp = match (method, body) {
+            ("GET", _) => self.with_cookie(self.agent.get(&url)).call(),
+            ("DELETE", _) => self.with_cookie(self.agent.delete(&url)).call(),
+            ("POST", Some(b)) => self.with_cookie(self.agent.post(&url)).send_json(b),
+            ("POST", None) => self.with_cookie(self.agent.post(&url)).send_empty(),
+            ("PUT", Some(b)) => self.with_cookie(self.agent.put(&url)).send_json(b),
+            ("PATCH", Some(b)) => self.with_cookie(self.agent.patch(&url)).send_json(b),
+            _ => anyhow::bail!("unsupported request {method} {path}"),
+        }
+        .with_context(|| format!("{method} {path}"))?;
+        let mut resp = check_status(resp)?;
+        if resp.status().as_u16() == 204 {
+            return Ok(serde_json::Value::Null);
+        }
+        resp.body_mut()
+            .read_json()
+            .context("decode the server response")
+    }
+
     /// Starts a game session in the campaign, ending any other one.
     pub fn start_game_session(&self, campaign_id: &str) -> Result<GameSession> {
         let resp = self

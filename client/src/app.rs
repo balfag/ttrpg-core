@@ -16,7 +16,7 @@ use crate::paths::DataDirs;
 use crate::remote::{JoinError, Joined};
 use crate::settings::Settings;
 use crate::theme::{self, color, size};
-use crate::ui::panels::{GmPanels, PlayerPanels};
+use crate::ui::panels::{GmPanels, PlayerPanels, WikiPanels};
 use crate::ui::play::{self, HostAction, HostView, JoinAction, JoinDialog, LiveState};
 use crate::ui::screens::{
     self, CampaignSummary, CampaignsAction, CampaignsState, DialogAction, GameView,
@@ -24,8 +24,10 @@ use crate::ui::screens::{
 };
 use crate::ui::systems::SystemsView;
 use crate::ui::table::{Table, TableAction};
-use crate::ui::workspace::Workspace;
+use crate::ui::workspace::{Panel, Role, Workspace};
 use crate::ui::{chrome, systems, widgets};
+use crate::wiki::preview::Fake;
+use crate::wiki::state::Wiki;
 
 /// Screen shown in the main panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,8 @@ pub enum Screen {
     Systems,
     Settings,
     Game,
+    /// The GM's wiki of the open campaign.
+    Wiki,
     /// A game on another GM's computer.
     Play,
 }
@@ -45,6 +49,7 @@ impl Screen {
             "systems" => Screen::Systems,
             "settings" => Screen::Settings,
             "game" => Screen::Game,
+            "wiki" => Screen::Wiki,
             "play" => Screen::Play,
             other => bail!("unknown screen {other:?}"),
         })
@@ -129,6 +134,13 @@ pub struct App {
     /// The panels of the GM's table and of a player's, as each laid them out.
     gm_space: Workspace,
     play_space: Workspace,
+    /// The open campaign's wiki, its screen's layout, and in the preview
+    /// the wiki that stands in for the server.
+    wiki: Option<Wiki>,
+    wiki_space: Workspace,
+    wiki_fake: Option<Fake>,
+    /// The wiki screen was just entered: open a page if none is.
+    wiki_fresh: bool,
     join: Option<JoinDialog>,
     joining: Option<std::sync::mpsc::Receiver<Result<Joined, JoinError>>>,
     ctx: egui::Context,
@@ -158,7 +170,7 @@ impl App {
             )
         };
         let open_campaign = match opts.screen {
-            Some(Screen::Game) => campaigns.first().cloned(),
+            Some(Screen::Game | Screen::Wiki) => campaigns.first().cloned(),
             _ => None,
         };
         let table = match (&source, &open_campaign) {
@@ -171,7 +183,19 @@ impl App {
             _ => (HostView::default(), None),
         };
         let play = (preview && opts.screen == Some(Screen::Play)).then(|| preview_live(false));
+        let wiki = open_campaign.as_ref().map(|c| Wiki::new(&c.id));
+        let wiki_fake = open_campaign
+            .as_ref()
+            .filter(|_| preview)
+            .map(|c| Fake::new(&c.id));
         Self {
+            wiki,
+            wiki_fake,
+            wiki_fresh: true,
+            wiki_space: Workspace::load(
+                Role::Wiki,
+                (!preview).then(|| dirs.client.join("layout-wiki.json")),
+            ),
             table,
             host,
             gm_campaign: gm_live
@@ -183,9 +207,12 @@ impl App {
             play,
             play_view: GameView::default(),
             // The preview never writes the layout.
-            gm_space: Workspace::load(true, (!preview).then(|| dirs.client.join("layout-gm.json"))),
+            gm_space: Workspace::load(
+                Role::Gm,
+                (!preview).then(|| dirs.client.join("layout-gm.json")),
+            ),
             play_space: Workspace::load(
-                false,
+                Role::Player,
                 (!preview).then(|| dirs.client.join("layout-player.json")),
             ),
             join: None,
@@ -325,6 +352,11 @@ impl App {
                         });
                     }
                 }
+                Update::Wiki(reply) => {
+                    if let Some(w) = &mut self.wiki {
+                        w.apply(reply);
+                    }
+                }
                 Update::RequestFailed { code } => {
                     if let Some(dialog) = &mut self.dialog {
                         dialog.busy = false;
@@ -372,7 +404,7 @@ impl App {
                     self.screen = Screen::Campaigns;
                 }
 
-                if matches!(self.screen, Screen::Game | Screen::Play) {
+                if matches!(self.screen, Screen::Game | Screen::Play | Screen::Wiki) {
                     let title = match self.screen {
                         Screen::Play => self.play.as_ref().and_then(|p| p.campaign_name.clone()),
                         _ => self.open_campaign.as_ref().map(|c| c.name.clone()),
@@ -401,6 +433,25 @@ impl App {
                             self.play = None;
                         }
                         self.screen = Screen::Campaigns;
+                    }
+                    // The GM goes between the table and the wiki.
+                    if matches!(self.screen, Screen::Game | Screen::Wiki) {
+                        let (label, to) = if self.screen == Screen::Wiki {
+                            (tr(lang, Key::WikiBackToTable), Screen::Game)
+                        } else {
+                            (tr(lang, Key::WikiOpen), Screen::Wiki)
+                        };
+                        let w = text_width(ui, label);
+                        let at = Rect::from_min_size(
+                            pos2(rect.left() - 20.0 - w, content.top()),
+                            vec2(w, content.height()),
+                        );
+                        if widgets::nav_link(&mut row(ui, at), label, false).clicked() {
+                            if to == Screen::Wiki {
+                                self.wiki_fresh = true;
+                            }
+                            self.screen = to;
+                        }
                     }
                     return;
                 }
@@ -433,7 +484,8 @@ impl App {
             bottom: size::GUTTER as i8,
         });
         egui::CentralPanel::default().frame(outer).show(ui, |ui| {
-            let in_game = (self.screen == Screen::Game && self.open_campaign.is_some())
+            let in_game = (matches!(self.screen, Screen::Game | Screen::Wiki)
+                && self.open_campaign.is_some())
                 || (self.screen == Screen::Play && self.play.is_some());
             let mut frame = widgets::main_panel_frame();
             if in_game {
@@ -464,6 +516,7 @@ impl App {
                                 if let Some(wait) = table.roster.save_wait() {
                                     ui.ctx().request_repaint_after(wait);
                                 }
+                                let pages = self.gm_space.pages();
                                 let mut panels = GmPanels {
                                     lang,
                                     place: self.open_campaign.as_ref().map(|c| c.name.clone()),
@@ -472,6 +525,8 @@ impl App {
                                     systems: &self.systems,
                                     host: &mut self.host,
                                     live,
+                                    wiki: self.wiki.as_mut(),
+                                    pages,
                                     out: Default::default(),
                                 };
                                 self.gm_space.show(ui, lang, &mut panels);
@@ -491,6 +546,28 @@ impl App {
                             }
                         }
                     }
+                    Screen::Wiki if in_game => {
+                        if let Some(wiki) = &mut self.wiki {
+                            let pages = self.wiki_space.pages();
+                            // Entering the wiki shows its first page.
+                            if self.wiki_fresh && wiki.loaded {
+                                self.wiki_fresh = false;
+                                if pages.is_empty()
+                                    && let Some(first) = wiki.children(None).first()
+                                {
+                                    let id = first.id.clone();
+                                    wiki.open(&id);
+                                }
+                            }
+                            let mut panels = WikiPanels {
+                                lang,
+                                place: self.open_campaign.as_ref().map(|c| c.name.clone()),
+                                wiki,
+                                pages,
+                            };
+                            self.wiki_space.show(ui, lang, &mut panels);
+                        }
+                    }
                     Screen::Play if in_game => {
                         if let Some(state) = &mut self.play {
                             play::keep_ticking(ui.ctx(), state);
@@ -502,7 +579,7 @@ impl App {
                             self.play_space.show(ui, lang, &mut panels);
                         }
                     }
-                    Screen::Game | Screen::Play => self.screen = Screen::Campaigns,
+                    Screen::Game | Screen::Wiki | Screen::Play => self.screen = Screen::Campaigns,
                 }
             });
             if in_game {
@@ -537,6 +614,14 @@ impl App {
         match screens::campaigns(ui, lang, state) {
             Some(CampaignsAction::Open(id)) => {
                 self.flush_saves(true);
+                if self.wiki.as_ref().is_none_or(|w| w.campaign_id != id) {
+                    self.flush_wiki(true);
+                    self.wiki = Some(Wiki::new(&id));
+                    self.wiki_fake = matches!(self.source, Source::Preview).then(|| Fake::new(&id));
+                    self.gm_space.close_pages();
+                    self.wiki_space.close_pages();
+                    self.wiki_fresh = true;
+                }
                 self.open_campaign = self.campaigns.iter().find(|c| c.id == id).cloned();
                 self.game = GameView::default();
                 self.screen = Screen::Game;
@@ -663,6 +748,46 @@ impl App {
                     values: c.values,
                 });
             }
+        }
+    }
+
+    /// Sends the wiki's calls (the preview answers them itself) and shows
+    /// or closes the pages it asked for; `force` saves every edit now.
+    fn flush_wiki(&mut self, force: bool) {
+        let Some(wiki) = &mut self.wiki else { return };
+        wiki.tick(force);
+        loop {
+            let calls = wiki.take_calls();
+            if calls.is_empty() {
+                break;
+            }
+            for call in calls {
+                match (&self.source, &mut self.wiki_fake) {
+                    (Source::Server { backend, .. }, _) => backend.send(Request::Wiki(call)),
+                    (Source::Preview, Some(fake)) => {
+                        for reply in fake.answer(call) {
+                            wiki.apply(reply);
+                        }
+                    }
+                    (Source::Preview, None) => {}
+                }
+            }
+        }
+        let space = if self.screen == Screen::Wiki {
+            &mut self.wiki_space
+        } else {
+            &mut self.gm_space
+        };
+        for id in wiki.take_opened() {
+            space.open(Panel::Page(id));
+        }
+        for id in wiki.take_closed() {
+            let page = Panel::Page(id);
+            self.gm_space.close(&page);
+            self.wiki_space.close(&page);
+        }
+        if let Some(wait) = wiki.wait() {
+            self.ctx.request_repaint_after(wait);
         }
     }
 
@@ -880,6 +1005,7 @@ impl eframe::App for App {
         self.top_bar(ui);
         self.main_panel(ui);
         self.flush_saves(self.screen != Screen::Game);
+        self.flush_wiki(false);
         self.dialog(&ctx);
         self.join_dialog(&ctx);
         chrome::handle_resize(&ctx);
