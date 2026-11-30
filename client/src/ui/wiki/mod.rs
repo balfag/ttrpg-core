@@ -1,6 +1,7 @@
 //! The GM's wiki in workspace panels: the page tree with search and the
 //! trash, and a page with its editor.
 
+pub mod database;
 pub mod editor;
 pub mod view;
 
@@ -258,9 +259,12 @@ fn menu_acts(
 ) {
     let items = |ui: &mut Ui, acts: &mut Vec<TreeAct>| {
         let parent = node.parent_id.clone();
-        ui.menu_button(tr(lang, Key::WikiSubpage), |ui| {
-            new_page_items(ui, lang, &wiki.templates, Some(&node.id), acts);
-        });
+        // A database holds records, made in its table.
+        if node.kind == "page" {
+            ui.menu_button(tr(lang, Key::WikiSubpage), |ui| {
+                new_page_items(ui, lang, &wiki.templates, Some(&node.id), acts);
+            });
+        }
         if node.kind == "page" && ui.button(tr(lang, Key::WikiSaveAsTemplate)).clicked() {
             acts.push(TreeAct::SaveTemplate(node.id.clone()));
         }
@@ -349,6 +353,46 @@ fn new_page_popup(
     });
 }
 
+/// Applies what the GM did in a table or a record's values.
+fn database_act(
+    wiki: &mut Wiki,
+    lang: Lang,
+    db_id: &str,
+    act: database::Act,
+    open: &mut Option<String>,
+) {
+    use database::Act;
+    match act {
+        Act::AddProperty(kind) => {
+            let base = database::kind_name(lang, &kind);
+            let name = match wiki.databases.get(db_id) {
+                Some(Some(db)) => db.fresh_name(base),
+                _ => base.to_owned(),
+            };
+            wiki.add_property(db_id, &name, &kind);
+        }
+        Act::Rename(p, name) => wiki.patch_property(db_id, &p, Some(name), None, None),
+        Act::Variants(p, list) => wiki.patch_property(
+            db_id,
+            &p,
+            None,
+            Some(crate::wiki::db::variants_json(&list)),
+            None,
+        ),
+        Act::Move(p, to) => wiki.patch_property(db_id, &p, None, None, Some(to)),
+        Act::DeleteProperty(p) => wiki.delete_property(db_id, &p),
+        Act::Set {
+            record,
+            property,
+            value,
+        } => wiki.set_value(db_id, &record, &property, value),
+        Act::AddRecord => wiki.add_record(db_id),
+        Act::Open(r) => *open = Some(r),
+        Act::DeleteRecord(r) => wiki.delete(&r),
+        Act::Invalid => wiki.note(Key::DbInvalid),
+    }
+}
+
 fn new_page_items(
     ui: &mut Ui,
     lang: Lang,
@@ -363,6 +407,12 @@ fn new_page_items(
         .clicked()
     {
         acts.push(TreeAct::Create(parent.clone(), Start::Blank));
+    }
+    if ui
+        .button(format!("🗃  {}", tr(lang, Key::WikiNewDatabase)))
+        .clicked()
+    {
+        acts.push(TreeAct::Create(parent.clone(), Start::Database));
     }
     ui.separator();
     for t in Builtin::ALL {
@@ -890,6 +940,14 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
         hint(ui, tr(lang, Key::WikiGone));
         return;
     };
+    let databases = &wiki.databases;
+    let mut db_acts = Vec::new();
+    // The database a table or a record's values belong to.
+    let db_id = if p.kind == "database" {
+        Some(id.to_owned())
+    } else {
+        p.database.clone()
+    };
     match &p.loading {
         Loading::Pending => {
             ui.horizontal(|ui| {
@@ -962,7 +1020,12 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
 
     // A centred column.
     let full = ui.available_width();
-    let width = full.min(COLUMN);
+    // A table takes the panel's width.
+    let width = if p.kind == "database" {
+        (full - 32.0).max(COLUMN.min(full))
+    } else {
+        full.min(COLUMN)
+    };
     let left = ((full - width) / 2.0).max(0.0);
     let top = ui.cursor().min;
     ui.scope_builder(
@@ -1036,8 +1099,28 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
                 tag_row(ui, lang, id, &p.tags, &hints, &mut tag_act);
             });
             ui.add_space(14.0);
-            if editor::show(ui, lang, id, &mut p.blocks, &mut env) {
-                changed = true;
+            let db = db_id
+                .as_ref()
+                .and_then(|d| databases.get(d))
+                .and_then(Option::as_ref);
+            if p.kind == "database" {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(inset);
+                    ui.vertical(|ui| database::table(ui, lang, id, db, &mut db_acts));
+                });
+            } else {
+                if db.is_some() {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(inset);
+                        ui.vertical(|ui| {
+                            database::record(ui, lang, id, db, &p.props, &mut db_acts);
+                        });
+                    });
+                    ui.add_space(12.0);
+                }
+                if editor::show(ui, lang, id, &mut p.blocks, &mut env) {
+                    changed = true;
+                }
             }
             // The pages that mention this one.
             if !backlinks.is_empty() {
@@ -1071,6 +1154,12 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
 
     if changed {
         wiki.edited(id);
+    }
+    if let Some(d) = &db_id {
+        wiki.open_database(d);
+        for act in db_acts {
+            database_act(wiki, lang, d, act, &mut open);
+        }
     }
     match env.search {
         Some(q) => wiki.ask_mentions(id, &q),

@@ -93,6 +93,8 @@ pub enum Start {
     },
     /// One of the GM's templates on the server.
     Template(String),
+    /// A database with its first table view.
+    Database,
 }
 
 /// A page as the server sends it.
@@ -119,6 +121,9 @@ pub struct Page {
     pub refs: HashMap<String, RefInfo>,
     #[serde(default)]
     pub path: Vec<PageRef>,
+    /// A record's values by property id.
+    #[serde(default)]
+    pub props: Option<serde_json::Map<String, Value>>,
     pub version: i64,
     #[serde(default)]
     pub updated_at: i64,
@@ -230,6 +235,39 @@ pub enum Call {
     Backlinks {
         page_id: String,
     },
+    /// A database's properties, views and records.
+    Database {
+        page_id: String,
+    },
+    /// The database is sent again after each change of its properties.
+    AddProperty {
+        page_id: String,
+        name: String,
+        kind: String,
+        options: Option<Value>,
+    },
+    PatchProperty {
+        page_id: String,
+        property_id: String,
+        name: Option<String>,
+        options: Option<Value>,
+        position: Option<usize>,
+    },
+    DeleteProperty {
+        page_id: String,
+        property_id: String,
+    },
+    /// A new record at the end of a database.
+    CreateRecord {
+        campaign_id: String,
+        page_id: String,
+    },
+    /// Values of a record by property id; a null removes one.
+    SetProps {
+        page_id: String,
+        record_id: String,
+        props: Value,
+    },
     /// The page's tags become `names`; new names make new tags.
     SetTags {
         campaign_id: String,
@@ -300,6 +338,16 @@ pub enum Reply {
         seq: u64,
         hits: Vec<MentionHit>,
     },
+    Database {
+        page_id: String,
+        db: Box<super::db::Database>,
+    },
+    /// A record's values as the server stored them.
+    Props {
+        page_id: String,
+        record_id: String,
+        props: serde_json::Map<String, Value>,
+    },
     Backlinks {
         page_id: String,
         pages: Vec<PageRef>,
@@ -368,13 +416,6 @@ fn load(api: &Api, campaign_id: &str) -> Result<Reply> {
 
 /// Runs a call and answers it; a change to the tree answers with the tree.
 pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
-    let failed = |err: anyhow::Error, page_id: Option<String>| {
-        eprintln!("wiki: {err:#}");
-        Reply::Failed {
-            code: code(&err),
-            page_id,
-        }
-    };
     let reload =
         |campaign_id: &str, done: Result<Value>| match done.and_then(|_| load(api, campaign_id)) {
             Ok(r) => vec![r],
@@ -405,6 +446,10 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
                     body["content"] = content;
                 }
                 Start::Template(id) => body["templateId"] = json!(id),
+                Start::Database => {
+                    body["kind"] = json!("database");
+                    body["icon"] = json!("🗃");
+                }
             }
             match api
                 .json(
@@ -534,6 +579,88 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
                 Err(err) => vec![failed(err, None)],
             }
         }
+        Call::Database { page_id } => database(api, &page_id),
+        Call::AddProperty {
+            page_id,
+            name,
+            kind,
+            options,
+        } => {
+            let mut body = json!({ "name": name, "type": kind });
+            if let Some(o) = options {
+                body["options"] = o;
+            }
+            let path = format!("/api/wiki/databases/{page_id}/properties");
+            changed(api, &page_id, api.json("POST", &path, Some(&body)))
+        }
+        Call::PatchProperty {
+            page_id,
+            property_id,
+            name,
+            options,
+            position,
+        } => {
+            let mut body = json!({});
+            if let Some(n) = name {
+                body["name"] = json!(n);
+            }
+            if let Some(o) = options {
+                body["options"] = o;
+            }
+            if let Some(p) = position {
+                body["position"] = json!(p);
+            }
+            let path = format!("/api/wiki/properties/{property_id}");
+            changed(api, &page_id, api.json("PATCH", &path, Some(&body)))
+        }
+        Call::DeleteProperty {
+            page_id,
+            property_id,
+        } => {
+            let path = format!("/api/wiki/properties/{property_id}");
+            changed(api, &page_id, api.json("DELETE", &path, None))
+        }
+        Call::CreateRecord {
+            campaign_id,
+            page_id,
+        } => {
+            let body = json!({ "parentId": page_id, "kind": "page", "title": "" });
+            let path = format!("/api/campaigns/{campaign_id}/wiki/pages");
+            let mut out = changed(api, &page_id, api.json("POST", &path, Some(&body)));
+            out.extend(reload(&campaign_id, Ok(Value::Null)));
+            out
+        }
+        Call::SetProps {
+            page_id,
+            record_id,
+            props,
+        } => {
+            #[derive(Deserialize)]
+            struct Props {
+                props: serde_json::Map<String, Value>,
+            }
+            let body = json!({ "props": props });
+            match api
+                .json(
+                    "PATCH",
+                    &format!("/api/wiki/pages/{record_id}/props"),
+                    Some(&body),
+                )
+                .and_then(|v| Ok(serde_json::from_value::<Props>(v)?))
+            {
+                Ok(p) => vec![Reply::Props {
+                    page_id,
+                    record_id,
+                    props: p.props,
+                }],
+                // Refused: the database as it is puts the cell back.
+                Err(err) => {
+                    let mut out = vec![failed(err, None)];
+                    out.extend(database(api, &page_id));
+                    out
+                }
+            }
+        }
         Call::SetTags {
             campaign_id,
             page_id,
@@ -628,6 +755,40 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
 }
 
 /// A query string value, percent-encoded.
+fn failed(err: anyhow::Error, page_id: Option<String>) -> Reply {
+    eprintln!("wiki: {err:#}");
+    Reply::Failed {
+        code: code(&err),
+        page_id,
+    }
+}
+
+fn database(api: &Api, page_id: &str) -> Vec<Reply> {
+    match api
+        .json("GET", &format!("/api/wiki/databases/{page_id}"), None)
+        .and_then(|v| Ok(serde_json::from_value::<super::db::Database>(v)?))
+    {
+        Ok(db) => vec![Reply::Database {
+            page_id: page_id.to_owned(),
+            db: Box::new(db),
+        }],
+        Err(err) if status(&err) == Some(404) => vec![Reply::Missing {
+            page_id: page_id.to_owned(),
+        }],
+        Err(err) => vec![failed(err, None)],
+    }
+}
+
+/// After a change to a database: the error if any, and the database anew.
+fn changed(api: &Api, page_id: &str, result: Result<Value>) -> Vec<Reply> {
+    let mut out = Vec::new();
+    if let Err(err) = result {
+        out.push(failed(err, None));
+    }
+    out.extend(database(api, page_id));
+    out
+}
+
 fn encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
