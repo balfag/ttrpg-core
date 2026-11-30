@@ -79,6 +79,50 @@ pub struct Token {
     pub locked: bool,
     #[serde(default)]
     pub owners: Vec<String>,
+    /// The character the token stands for: its initiative is rolled by the
+    /// game system with the character's fields.
+    #[serde(default)]
+    pub character_id: Option<String>,
+}
+
+/// A participant of a fight, as this client sees it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Combatant {
+    pub id: String,
+    pub token_id: String,
+    /// Empty when the GM keeps the name back.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub initiative: Option<i32>,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// The initiative tracker of a scene; combatants are in turn order.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Combat {
+    pub scene_id: String,
+    pub round: u32,
+    /// `None` before the first turn, or while a hidden participant acts.
+    #[serde(default)]
+    pub turn_combatant_id: Option<String>,
+    #[serde(default)]
+    pub combatants: Vec<Combatant>,
+}
+
+impl Combat {
+    pub fn turn(&self) -> Option<&Combatant> {
+        let id = self.turn_combatant_id.as_ref()?;
+        self.combatants.iter().find(|c| &c.id == id)
+    }
+
+    /// Whether `token_id` takes part.
+    pub fn has_token(&self, token_id: &str) -> bool {
+        self.combatants.iter().any(|c| c.token_id == token_id)
+    }
 }
 
 /// A figure of the fog of war, in scene pixels.
@@ -275,6 +319,11 @@ pub enum MapEvent {
         scene_id: String,
         points: Vec<Pos2>,
     },
+    /// The tracker of a scene; `None` when the fight is over.
+    CombatChanged {
+        scene_id: String,
+        combat: Option<Box<Combat>>,
+    },
 }
 
 /// Turns a map message into an event; `None` for other messages.
@@ -386,6 +435,20 @@ pub fn parse(t: &str, d: Value) -> Option<MapEvent> {
                 points: r.points.into_iter().map(|[x, y]| pos2(x, y)).collect(),
             }
         }
+        "combat.changed" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct C {
+                scene_id: String,
+                #[serde(default)]
+                combat: Option<Combat>,
+            }
+            let c: C = serde_json::from_value(d).ok()?;
+            MapEvent::CombatChanged {
+                scene_id: c.scene_id,
+                combat: c.combat.map(Box::new),
+            }
+        }
         _ => return None,
     })
 }
@@ -418,6 +481,8 @@ pub struct Map {
     pub focus: Option<Pos2>,
     /// Grows with every change of the fog shown, so a picture of it can be cached.
     pub fog_rev: u64,
+    /// Fights by scene id, as far as this client was told.
+    pub combats: HashMap<String, Combat>,
 }
 
 impl Map {
@@ -427,7 +492,12 @@ impl Map {
         active_id: Option<String>,
         scenes: Vec<SceneItem>,
         scene: Option<Scene>,
+        combat: Option<Combat>,
     ) {
+        self.combats.clear();
+        if let Some(c) = combat {
+            self.combats.insert(c.scene_id.clone(), c);
+        }
         self.active_id = active_id;
         self.scenes = scenes;
         self.scene = scene.map(|mut s| {
@@ -473,6 +543,9 @@ impl Map {
                 }
             }
             MapEvent::SceneActivated(s) => {
+                // Its fight, if any, comes right after; what a player kept
+                // from before may be stale.
+                self.combats.remove(&s.id);
                 self.active_id = Some(s.id.clone());
                 self.show(*s);
             }
@@ -563,7 +636,20 @@ impl Map {
                     self.rulers.insert(player_id, (points, Instant::now()));
                 }
             }
+            MapEvent::CombatChanged { scene_id, combat } => match combat {
+                Some(c) => {
+                    self.combats.insert(scene_id, *c);
+                }
+                None => {
+                    self.combats.remove(&scene_id);
+                }
+            },
         }
+    }
+
+    /// The fight on the scene players see.
+    pub fn combat(&self) -> Option<&Combat> {
+        self.combats.get(self.active_id.as_ref()?)
     }
 
     /// Whether the scene shown is the one players see.
@@ -650,5 +736,39 @@ mod tests {
         assert_eq!(map.scenes.len(), 1);
         assert!(map.showing_active());
         assert_eq!(parse("chat.message", json!({})), None);
+    }
+
+    #[test]
+    fn combat_follows_the_active_scene() {
+        let mut map = Map::default();
+        let combat = json!({ "sceneId": "s1", "round": 1, "turnCombatantId": "c2",
+            "combatants": [{ "id": "c2", "tokenId": "t2", "name": "Ия", "initiative": 14, "hidden": false }] });
+        map.loaded(
+            Some("s1".into()),
+            Vec::new(),
+            None,
+            serde_json::from_value(combat.clone()).ok(),
+        );
+        assert_eq!(map.combat().unwrap().turn().unwrap().initiative, Some(14));
+        assert!(map.combat().unwrap().has_token("t2"));
+
+        // Another scene becomes active: its fight, if any, comes after.
+        let mut other = scene_json();
+        other["id"] = json!("s2");
+        map.apply(parse("scene.activated", json!({ "scene": other })).unwrap());
+        assert!(map.combat().is_none());
+        // Back to the first scene: what was kept of its fight is dropped.
+        map.apply(parse("scene.activated", json!({ "scene": scene_json() })).unwrap());
+        assert!(map.combat().is_none());
+        map.apply(
+            parse(
+                "combat.changed",
+                json!({ "sceneId": "s1", "combat": combat }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(map.combat().unwrap().round, 1);
+        map.apply(parse("combat.changed", json!({ "sceneId": "s1", "combat": null })).unwrap());
+        assert!(map.combat().is_none());
     }
 }

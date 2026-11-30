@@ -23,7 +23,7 @@ use crate::ui::widgets;
 /// How often a drag in progress is shown to the others (≤ 20 per second).
 const DRAG_EVERY: Duration = Duration::from_millis(60);
 /// Width of the GM's floating panels.
-const PANEL_WIDTH: f32 = 260.0;
+pub const PANEL_WIDTH: f32 = 260.0;
 /// Token sizes the GM can pick, in cells.
 const SIZES: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
 
@@ -50,6 +50,8 @@ pub struct MapView {
     landed: Option<Landed>,
     token_name: Edit,
     confirm_delete: bool,
+    /// The initiative tracker card.
+    pub tracker: crate::ui::combat::TrackerView,
 }
 
 /// A text field bound to one scene or token.
@@ -138,11 +140,14 @@ pub fn show(
         return;
     };
     if view.fitted.as_deref() != Some(scene.id.as_str()) {
-        let room = if gm {
-            Rect::from_min_max(pos2(free.left() + PANEL_WIDTH, free.top()), free.max)
-        } else {
-            free
-        };
+        // Leave room for the GM's panels on the left and the tracker on the right.
+        let left = if gm { PANEL_WIDTH } else { 0.0 };
+        let tracker = state.map.showing_active() && (gm || state.map.combat().is_some());
+        let right = if tracker { PANEL_WIDTH } else { 0.0 };
+        let room = Rect::from_min_max(
+            pos2(free.left() + left, free.top()),
+            pos2(free.right() - right, free.bottom()),
+        );
         fit(&mut view.camera, rect, room, &scene);
         view.fitted = Some(scene.id.clone());
         view.selected = None;
@@ -204,6 +209,18 @@ pub fn show(
     );
     tools::text_entry(ui, lang, &mut view.tools, state, view.camera, rect, &scene);
 
+    if state.map.showing_active() {
+        crate::ui::combat::show(
+            ui,
+            lang,
+            &mut view.tracker,
+            state,
+            free,
+            &scene,
+            gm,
+            &mut view.selected,
+        );
+    }
     if gm {
         let below = scene_panel(ui, lang, view, state, free);
         if let Some(token) = view.selected.as_ref().and_then(|id| scene.token(id)) {
@@ -444,6 +461,14 @@ fn draw_tokens(
     scene: &Scene,
     gm: bool,
 ) {
+    // The token whose turn it is in the fight on this scene.
+    let turn = state
+        .map
+        .combats
+        .get(&scene.id)
+        .and_then(|c| c.turn())
+        .map(|c| c.token_id.clone());
+    let turn = turn.as_deref();
     let cam = view.camera;
     let cell = scene.grid.size_px as f32;
     let hover = ui
@@ -494,7 +519,9 @@ fn draw_tokens(
             }
         }
         let selected = view.selected.as_deref() == Some(t.id.as_str());
-        let ring = if selected {
+        let ring = if turn == Some(t.id.as_str()) {
+            Stroke::new(3.0, color::SUCCESS)
+        } else if selected {
             Stroke::new(2.0, color::TEXT)
         } else if hovered.as_deref() == Some(t.id.as_str()) && movable(t, state.me.as_ref(), gm) {
             Stroke::new(1.5, color::TEXT_MUTED)
@@ -614,7 +641,7 @@ fn fold_header(ui: &mut Ui, title: &str, count: &str, folded: &mut bool) -> bool
 }
 
 /// A floating card at the top-left of the free area; returns its rect.
-fn floating(ui: &mut Ui, id: &str, top_left: Pos2, add: impl FnOnce(&mut Ui)) -> Rect {
+pub fn floating(ui: &mut Ui, id: &str, top_left: Pos2, add: impl FnOnce(&mut Ui)) -> Rect {
     let area = egui::Area::new(egui::Id::unique(id))
         .order(egui::Order::Middle)
         .fixed_pos(top_left)
@@ -861,6 +888,40 @@ fn token_panel(
                 .live
                 .update_token(&token.id, serde_json::json!({ "locked": locked }));
         }
+        // The character the token stands for: its initiative uses its fields.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr(lang, Key::MapCharacter)).color(color::TEXT_MUTED));
+            let characters = &state.roster.characters;
+            let current = token
+                .character_id
+                .as_ref()
+                .and_then(|id| characters.iter().find(|c| &c.id == id));
+            let none = tr(lang, Key::MapNoCharacter);
+            let mut chosen = None;
+            ui.add_enabled_ui(online, |ui| {
+                egui::ComboBox::from_id_salt(("token_character", &token.id))
+                    .width(ui.available_width())
+                    .selected_text(current.map_or(none, |c| c.name.as_str()))
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(current.is_none(), none).clicked() {
+                            chosen = Some(None);
+                        }
+                        for c in characters {
+                            let on = current.is_some_and(|x| x.id == c.id);
+                            if ui.selectable_label(on, &c.name).clicked() {
+                                chosen = Some(Some(c.id.clone()));
+                            }
+                        }
+                    });
+            });
+            if let Some(id) = chosen
+                && id != token.character_id
+            {
+                state
+                    .live
+                    .update_token(&token.id, serde_json::json!({ "characterId": id }));
+            }
+        });
         ui.add(
             egui::Label::new(
                 RichText::new(tr(lang, Key::MapDropToken))
@@ -913,6 +974,7 @@ pub fn character_token(
     centre: Pos2,
     name: &str,
     owner: Option<&str>,
+    character_id: Option<&str>,
 ) -> serde_json::Value {
     let token = Token {
         id: String::new(),
@@ -928,11 +990,13 @@ pub fn character_token(
         hidden: false,
         locked: false,
         owners: Vec::new(),
+        character_id: None,
     };
     let at = drop_point(&scene.grid, scene, &token, centre);
     let owners: Vec<&str> = owner.into_iter().collect();
     serde_json::json!({
         "name": name, "x": at.x, "y": at.y, "w": 1, "h": 1, "owners": owners,
+        "characterId": character_id,
     })
 }
 
@@ -969,6 +1033,7 @@ mod tests {
             hidden: false,
             locked: false,
             owners: vec!["p1".into()],
+            character_id: None,
         }
     }
 
@@ -1004,12 +1069,13 @@ mod tests {
 
     #[test]
     fn character_tokens_land_on_a_cell() {
-        let v = character_token(&scene(), pos2(100.0, 100.0), "Ия", Some("p1"));
+        let v = character_token(&scene(), pos2(100.0, 100.0), "Ия", Some("p1"), Some("c1"));
+        assert_eq!(v["characterId"], "c1");
         assert_eq!(v["x"], 105.0);
         assert_eq!(v["y"], 105.0);
         assert_eq!(v["owners"][0], "p1");
         assert_eq!(
-            character_token(&scene(), pos2(0.0, 0.0), "Гоблин", None)["owners"],
+            character_token(&scene(), pos2(0.0, 0.0), "Гоблин", None, None)["owners"],
             serde_json::json!([])
         );
     }

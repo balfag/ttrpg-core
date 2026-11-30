@@ -64,6 +64,9 @@ pub struct LiveState {
     pub viewing: Option<String>,
     /// The `scene.view` waiting for its ack.
     view_request: Option<String>,
+    /// The GM's client: combatants whose initiative the GM asked to roll;
+    /// the app rolls them with the game system.
+    pub initiative_rolls: Vec<String>,
 }
 
 /// What the events of a frame changed, for the GM's table.
@@ -98,6 +101,7 @@ impl LiveState {
             images: crate::images::Images::default(),
             viewing: None,
             view_request: None,
+            initiative_rolls: Vec::new(),
         }
     }
 
@@ -118,7 +122,8 @@ impl LiveState {
                     self.me = s.player_id;
                     self.sheet = s.sheet;
                     self.roster.loaded(s.characters.clone());
-                    self.map.loaded(s.active_scene_id, s.scenes, s.scene);
+                    self.map
+                        .loaded(s.active_scene_id, s.scenes, s.scene, s.combat);
                     // A GM looking at another scene asks for it again.
                     if let Some(id) = self.viewing.clone()
                         && self.map.active_id.as_ref() != Some(&id)
@@ -264,12 +269,79 @@ pub fn serve_rules<'a>(
         }
     }
     for run in runs {
-        let outcome = match engine_of(&run.character.system_id) {
+        let engine = engine_of(&run.character.system_id);
+        // A player's initiative: the server checked the combatant stands for
+        // the character; the outcome goes to the tracker, not the chat.
+        if let Some(combatant_id) = &run.combatant_id {
+            let outcome = match engine.map(|e| e.initiative(&run.character.values, dice)) {
+                None => RulesOutcome::Failed(NO_SYSTEM.to_owned()),
+                Some(Err(e)) => RulesOutcome::Failed(e),
+                Some(Ok((value, o))) => {
+                    live.set_initiative(combatant_id, Some(value));
+                    RulesOutcome::Done {
+                        label: String::new(),
+                        lines: Vec::new(),
+                        rolls: o.rolls,
+                        values: None,
+                    }
+                }
+            };
+            live.rules_result(&run.request_id, &outcome);
+            continue;
+        }
+        let outcome = match engine {
             None => RulesOutcome::Failed(NO_SYSTEM.to_owned()),
             Some(engine) => run_action(engine, &run, dice),
         };
         live.rules_result(&run.request_id, &outcome);
     }
+}
+
+/// The GM's client rolls the initiative of `ids` in the fight on the active
+/// scene. A token that stands for a character rolls by the character's game
+/// system with its fields; any other by the campaign's system (`system`)
+/// with the default fields; the core's 1d20 when there is no system. The
+/// first error is returned for the GM to see.
+#[allow(clippy::too_many_arguments)]
+pub fn roll_initiative<'a>(
+    live: &mut Live,
+    map: &Map,
+    characters: &[Character],
+    engine_of: impl Fn(&str) -> Option<&'a Engine>,
+    system: Option<&str>,
+    ids: Vec<String>,
+    dice: &mut dyn DiceSource,
+) -> Option<String> {
+    let combat = map.combat()?;
+    let scene = map
+        .scene
+        .as_ref()
+        .filter(|s| map.active_id.as_ref() == Some(&s.id));
+    let mut error = None;
+    for id in ids {
+        let Some(c) = combat.combatants.iter().find(|c| c.id == id) else {
+            continue;
+        };
+        let character = scene
+            .and_then(|s| s.token(&c.token_id))
+            .and_then(|t| t.character_id.as_ref())
+            .and_then(|cid| characters.iter().find(|x| &x.id == cid));
+        let (engine, values) = match character {
+            Some(ch) => (engine_of(&ch.system_id), ch.values.clone()),
+            None => (system.and_then(&engine_of), Default::default()),
+        };
+        let rolled = match engine {
+            Some(e) => e.initiative(&values, dice),
+            None => crate::system::engine::core_initiative(dice),
+        };
+        match rolled {
+            Ok((value, _)) => live.set_initiative(&c.id, Some(value)),
+            Err(e) => {
+                error.get_or_insert(e);
+            }
+        }
+    }
+    error
 }
 
 fn run_action(engine: &Engine, run: &RulesRun, dice: &mut dyn DiceSource) -> RulesOutcome {

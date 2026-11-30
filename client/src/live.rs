@@ -74,6 +74,8 @@ pub struct Snapshot {
     pub scenes: Vec<SceneItem>,
     /// The active scene as this client may see it.
     pub scene: Option<Scene>,
+    /// The fight on the active scene.
+    pub combat: Option<crate::map::Combat>,
 }
 
 /// The sheet of the game system the GM's client runs: its manifest without
@@ -91,6 +93,9 @@ pub struct RulesRun {
     pub request_id: String,
     pub player_id: String,
     pub action_id: String,
+    /// Set for an initiative roll of this combatant instead of an action.
+    #[serde(default)]
+    pub combatant_id: Option<String>,
     pub character: Character,
 }
 
@@ -356,6 +361,67 @@ impl Live {
             "character.action",
             json!({ "id": character_id, "actionId": action_id }),
         );
+    }
+
+    /// Asks the GM's client to roll a combatant's initiative by the game
+    /// system with the character's fields.
+    pub fn roll_initiative_by_rules(&mut self, character_id: &str, combatant_id: &str) {
+        self.command(
+            "character.action",
+            json!({ "id": character_id, "actionId": "", "combatantId": combatant_id }),
+        );
+    }
+
+    /// The GM: a fight on a scene.
+    pub fn start_combat(&mut self, scene_id: &str) {
+        self.command("combat.start", json!({ "sceneId": scene_id }));
+    }
+
+    pub fn end_combat(&mut self, scene_id: &str) {
+        self.command("combat.end", json!({ "sceneId": scene_id }));
+    }
+
+    pub fn add_combatants(&mut self, scene_id: &str, token_ids: &[String]) {
+        self.command(
+            "combat.add",
+            json!({ "sceneId": scene_id, "tokenIds": token_ids }),
+        );
+    }
+
+    pub fn remove_combatant(&mut self, combatant_id: &str) {
+        self.command("combat.remove", json!({ "combatantId": combatant_id }));
+    }
+
+    /// The GM for anyone, a player for their own; `None` clears it.
+    pub fn set_initiative(&mut self, combatant_id: &str, value: Option<i32>) {
+        self.command(
+            "combat.setInitiative",
+            json!({ "combatantId": combatant_id, "value": value }),
+        );
+    }
+
+    /// The core's 1d20, rolled by the server.
+    pub fn roll_initiative(&mut self, combatant_ids: &[String]) {
+        self.command(
+            "combat.rollInitiative",
+            json!({ "combatantIds": combatant_ids }),
+        );
+    }
+
+    pub fn hide_combatant(&mut self, combatant_id: &str, hidden: bool) {
+        self.command(
+            "combat.setHidden",
+            json!({ "combatantId": combatant_id, "hidden": hidden }),
+        );
+    }
+
+    /// The GM, or the player whose turn it is.
+    pub fn next_turn(&mut self, scene_id: &str) {
+        self.command("combat.next", json!({ "sceneId": scene_id }));
+    }
+
+    pub fn prev_turn(&mut self, scene_id: &str) {
+        self.command("combat.prev", json!({ "sceneId": scene_id }));
     }
 
     /// The GM's client: runs the rules of `system_id` from now on.
@@ -658,6 +724,8 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 scenes: Vec<SceneItem>,
                 #[serde(default)]
                 scene: Option<Value>,
+                #[serde(default)]
+                combat: Option<Value>,
             }
             #[derive(Deserialize)]
             struct Snap {
@@ -676,6 +744,7 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 active_scene_id: None,
                 scenes: Vec::new(),
                 scene: None,
+                combat: None,
             };
             if let Some(g) = s.game {
                 snap.campaign_name = Some(g.campaign.name);
@@ -686,6 +755,7 @@ fn parse(text: &str) -> Option<LiveEvent> {
                 snap.active_scene_id = g.active_scene_id;
                 snap.scenes = g.scenes;
                 snap.scene = g.scene.and_then(|s| serde_json::from_value(s).ok());
+                snap.combat = g.combat.and_then(|c| serde_json::from_value(c).ok());
             }
             Some(LiveEvent::Snapshot(Box::new(snap)))
         }

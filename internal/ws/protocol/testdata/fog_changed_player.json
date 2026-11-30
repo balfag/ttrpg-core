@@ -70,7 +70,8 @@
         ],
         "conditions": [
           "prone"
-        ]
+        ],
+        "characterId": null
       }
     ]
   }

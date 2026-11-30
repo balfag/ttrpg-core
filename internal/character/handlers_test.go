@@ -316,6 +316,38 @@ func TestPlayerCharacterThroughTheGMRules(t *testing.T) {
 	}
 	gm.expect(protocol.TypeAck, nil)
 
+	// An initiative roll goes to the GM's client with the combatant and comes
+	// back to no chat and no sheet: the GM's client sets it on the tracker.
+	anna.command(protocol.TypeCharacterAction, "i0", `{"id":"`+created.ID+`","combatantId":"cb-1"}`)
+	anna.wantError("i0", protocol.CodeNotFound) // no such combatant yet
+	db := f.chars.db
+	for _, q := range []string{
+		`INSERT INTO scene (id, campaign_id, name, sort, width, height, grid, created_at, updated_at)
+		 VALUES ('sc-1', '` + f.camp.ID + `', 'Подвал', 0, 700, 700, '{}', 1, 1)`,
+		`INSERT INTO token (id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, hidden, locked, owners, bars, conditions, character_id, created_at, updated_at)
+		 VALUES ('tk-1', 'sc-1', 'tokens', 35, 35, 1, 1, 0, 0, 'Ия', 'all', 0, 0, '[]', '[]', '[]', '` + created.ID + `', 1, 1),
+		        ('tk-2', 'sc-1', 'tokens', 105, 35, 1, 1, 0, 1, 'Гоблин', 'all', 0, 0, '[]', '[]', '[]', NULL, 1, 1)`,
+		`INSERT INTO combat (scene_id, round, created_at) VALUES ('sc-1', 1, 1)`,
+		`INSERT INTO combatant (id, scene_id, token_id, added_seq, hidden) VALUES ('cb-1', 'sc-1', 'tk-1', 1, 0), ('cb-2', 'sc-1', 'tk-2', 2, 0)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(time.Second) // character.action allows 5 a second
+	anna.command(protocol.TypeCharacterAction, "i3", `{"id":"`+created.ID+`","combatantId":"cb-2"}`)
+	anna.wantError("i3", protocol.CodeNotFound) // the goblin is not her character
+	anna.command(protocol.TypeCharacterAction, "i1", `{"id":"`+created.ID+`","actionId":"attack","combatantId":"cb-1"}`)
+	anna.expect(protocol.TypeAck, &ack)
+	gm.expect(protocol.TypeRulesRun, &run)
+	if run.CombatantID != "cb-1" || run.ActionID != "" || run.RequestID != ack.RequestID {
+		t.Fatalf("initiative run = %+v", run)
+	}
+	gm.command(protocol.TypeRulesResult, "r4", `{"requestId":"`+run.RequestID+`","label":"","lines":["x"],"rolls":[],"values":{"body":1}}`)
+	gm.expect(protocol.TypeAck, nil)
+	anna.command(protocol.TypeCharacterAction, "i2", `{"id":"`+created.ID+`","combatantId":"`+strings.Repeat("x", 65)+`"}`)
+	anna.wantError("i2", protocol.CodeBadRequest)
+
 	// A reconnecting player gets their characters and the sheet back.
 	_, snap = f.join(f.anna)
 	if len(snap.Game.Characters) != 1 || snap.Game.Sheet == nil || string(snap.Game.Characters[0].Computed) != `{"hp":10}` {

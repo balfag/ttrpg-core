@@ -86,6 +86,10 @@ pub struct Manifest {
     /// actions go into one section.
     #[serde(default, rename = "section")]
     pub sections: Vec<Section>,
+    /// Luau function that rolls a character's initiative and returns the
+    /// number. Without it the core rolls 1d20.
+    #[serde(default)]
+    pub initiative: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -374,6 +378,19 @@ impl Package {
             }
         }
 
+        if let Some(f) = &m.initiative {
+            if !is_identifier(f, false) || RESERVED.contains(&f.as_str()) {
+                problem(format!(
+                    "initiative {f:?}: a function name: letters, digits and _, starting with a letter"
+                ));
+            }
+            if action_ids.contains(f.as_str()) {
+                problem(format!(
+                    "initiative {f:?} is also an action; give the initiative its own function"
+                ));
+            }
+        }
+
         let mut placed = HashSet::new();
         for s in &m.sections {
             if !(1..=4).contains(&s.columns) {
@@ -399,7 +416,7 @@ impl Package {
             }
         }
 
-        if !m.actions.is_empty() && self.script.trim().is_empty() {
+        if (!m.actions.is_empty() || m.initiative.is_some()) && self.script.trim().is_empty() {
             out.push(Problem {
                 file: SCRIPT.into(),
                 message: "actions are declared but the script is missing or empty".into(),

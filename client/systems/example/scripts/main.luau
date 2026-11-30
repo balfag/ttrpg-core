@@ -43,4 +43,10 @@ function actions.rest(ctx)
 	return `{ctx.sheet.name} отдыхает: здоровье {ctx.sheet.hp_max}`
 end
 
+-- Initiative in a fight: not a button on the sheet, the tracker calls it.
+-- It returns the number; the rolls are shown next to it.
+function actions.initiative(ctx)
+	return ctx.roll("1d20+" .. ctx.sheet.agility).total
+end
+
 return actions

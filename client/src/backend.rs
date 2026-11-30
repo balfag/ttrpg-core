@@ -742,7 +742,7 @@ mod tests {
     #[test]
     fn player_character_through_gm_rules() {
         use crate::live::{Live, Target};
-        use crate::system::dice::RandomDice;
+        use crate::system::dice::ScriptedDice;
         use crate::system::engine::Engine;
         use crate::system::package::{Package, Value};
         use crate::ui::play::{self, LiveState};
@@ -802,13 +802,28 @@ mod tests {
                 gm.live.host_rules("example", &engine.package().manifest);
                 hosted = true;
             }
+            // Every die shows 1, so a roll tells how it was made.
+            let mut dice = ScriptedDice::new([1; 64]);
             play::serve_rules(
                 &mut gm.live,
                 |_| Some(&engine),
                 &changes.characters,
                 changes.runs,
-                &mut RandomDice,
+                &mut dice,
             );
+            let rolls = std::mem::take(&mut gm.initiative_rolls);
+            if !rolls.is_empty() {
+                let error = play::roll_initiative(
+                    &mut gm.live,
+                    &gm.map,
+                    &gm.roster.characters,
+                    |_| Some(&engine),
+                    Some("example"),
+                    rolls,
+                    &mut dice,
+                );
+                assert_eq!(error, None);
+            }
             me.update(crate::i18n::Lang::Ru);
             me.flush(true);
         };
@@ -862,6 +877,97 @@ mod tests {
         // An unknown action comes back as a failure.
         me.live.act(&id, "nope");
         until("failure", &mut gm, &mut me, &|me| me.notice.is_some());
+
+        // Initiative (step 5): the example system rolls d20 + Agility.
+        let c = me.roster.selected_mut().unwrap();
+        c.values.insert("agility".into(), Value::Number(5.0));
+        me.roster.edited();
+        until("agility", &mut gm, &mut me, &|me| {
+            me.roster.characters[0].values.get("agility") == Some(&Value::Number(5.0))
+        });
+        gm.live.create_scene("Арена");
+        until("scene", &mut gm, &mut me, &|me| me.map.scene.is_some());
+        let scene = me.map.scene.clone().unwrap();
+        gm.live.create_token(
+            &scene.id,
+            crate::ui::map::character_token(
+                &scene,
+                egui::pos2(100.0, 100.0),
+                "Ия",
+                Some(&my_id),
+                Some(&id),
+            ),
+        );
+        gm.live.create_token(
+            &scene.id,
+            crate::ui::map::character_token(&scene, egui::pos2(300.0, 100.0), "Гоблин", None, None),
+        );
+        until("tokens", &mut gm, &mut me, &|me| {
+            me.map.scene.as_ref().unwrap().tokens.len() == 2
+        });
+        let tokens = me.map.scene.as_ref().unwrap().tokens.clone();
+        let mine = tokens.iter().find(|t| t.name == "Ия").unwrap();
+        assert_eq!(mine.character_id.as_deref(), Some(id.as_str()));
+        gm.live.start_combat(&scene.id);
+        until("fight", &mut gm, &mut me, &|me| me.map.combat().is_some());
+        let ids: Vec<String> = tokens.iter().map(|t| t.id.clone()).collect();
+        gm.live.add_combatants(&scene.id, &ids);
+        until("combatants", &mut gm, &mut me, &|me| {
+            me.map.combat().unwrap().combatants.len() == 2
+        });
+        let combat = me.map.combat().unwrap().clone();
+        let cid = |name: &str| {
+            combat
+                .combatants
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (my_cid, goblin) = (cid("Ия"), cid("Гоблин"));
+
+        // The player cannot roll the goblin by the rules of their character.
+        me.notice = None;
+        me.live.roll_initiative_by_rules(&id, &goblin);
+        until("refused roll", &mut gm, &mut me, &|me| me.notice.is_some());
+        // The GM's roll for the goblin: the system with its default Agility 2.
+        gm.initiative_rolls.push(goblin.clone());
+        // The player's roll goes to the GM's rules with the character's Agility.
+        let scene_now = me.map.scene.clone().unwrap();
+        let combatant = combat.combatants.iter().find(|c| c.id == my_cid).unwrap();
+        crate::ui::combat::roll(&mut me, &scene_now, combatant, false);
+        until("initiative", &mut gm, &mut me, &|me| {
+            let c = me.map.combat().unwrap();
+            c.combatants
+                .iter()
+                .map(|c| c.initiative)
+                .collect::<Vec<_>>()
+                == [Some(6), Some(3)]
+        });
+        assert!(
+            !me.chat
+                .iter()
+                .any(|m| m.action.as_ref().is_some_and(|a| a.label.is_empty())),
+            "an initiative roll goes to no chat"
+        );
+
+        // Turns: the GM starts, the player ends their own turn, not another's.
+        gm.live.next_turn(&scene.id);
+        until("my turn", &mut gm, &mut me, &|me| {
+            me.map.combat().unwrap().turn_combatant_id.as_deref() == Some(my_cid.as_str())
+        });
+        me.live.next_turn(&scene.id);
+        until("goblin's turn", &mut gm, &mut me, &|me| {
+            me.map.combat().unwrap().turn_combatant_id.as_deref() == Some(goblin.as_str())
+        });
+        me.notice = None;
+        me.live.next_turn(&scene.id);
+        until("not my turn", &mut gm, &mut me, &|me| me.notice.is_some());
+        gm.live.end_combat(&scene.id);
+        until("fight over", &mut gm, &mut me, &|me| {
+            me.map.combat().is_none()
+        });
 
         drop(me);
         drop(gm);
@@ -1003,10 +1109,16 @@ mod tests {
         let scene = gm.map.scene.clone().unwrap();
         gm.live.create_token(
             &scene_id,
-            crate::ui::map::character_token(&scene, egui::pos2(100.0, 100.0), "Ия", Some(&my_id)),
+            crate::ui::map::character_token(
+                &scene,
+                egui::pos2(100.0, 100.0),
+                "Ия",
+                Some(&my_id),
+                None,
+            ),
         );
         let mut hidden =
-            crate::ui::map::character_token(&scene, egui::pos2(300.0, 100.0), "Огр", None);
+            crate::ui::map::character_token(&scene, egui::pos2(300.0, 100.0), "Огр", None, None);
         hidden["hidden"] = serde_json::json!(true);
         gm.live.create_token(&scene_id, hidden);
         until("tokens", &mut gm, &mut me, &|gm, me| {
@@ -1076,7 +1188,13 @@ mod tests {
         let cellar_scene = gm.map.scene.clone().unwrap();
         gm.live.create_token(
             &cellar,
-            crate::ui::map::character_token(&cellar_scene, egui::pos2(100.0, 100.0), "Страж", None),
+            crate::ui::map::character_token(
+                &cellar_scene,
+                egui::pos2(100.0, 100.0),
+                "Страж",
+                None,
+                None,
+            ),
         );
         until("guard", &mut gm, &mut me, &|_, me| {
             me.map.scene.as_ref().unwrap().tokens.len() == 1

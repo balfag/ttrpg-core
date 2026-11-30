@@ -410,9 +410,12 @@
   "hidden": false, "locked": false,
   "owners": [ "01J…" ],                                          // playerId
   "bars": [ { "key": "hp", "value": 7, "max": 7, "visibility": "owners" } ], // all | owners | gm
-  "conditions": [ "prone" ]
+  "conditions": [ "prone" ],
+  "characterId": "01J…"                                          // персонаж, за которого стоит фишка, или null
 }
 ```
+`characterId` задаёт мастер (`token.create`/`token.update`; `null` снимает связь); персонаж должен быть из той же кампании, иначе `not_found`. При удалении персонажа связь снимается. По нему клиент мастера бросает инициативу по правилам системы.
+
 Игроку фишка отдаётся **без** полей, которые ему не положены: `name` при `nameVisibility: "gm"` — пустая строка; полоски с `visibility`, которая ему не разрешена, — не попадают в массив.
 
 `Drawing`:
@@ -556,7 +559,7 @@
 | `combat.add` | мастер | `{ "sceneId", "tokenIds": [ … ] }` (1–50) | добавить фишки сцены; уже добавленные пропускаются |
 | `combat.remove` | мастер | `{ "combatantId" }` | убрать; если был его ход — ход переходит к следующему, раунд не меняется |
 | `combat.setInitiative` | мастер; игрок — для участника своей фишки (`owners`) | `{ "combatantId", "value" }` (целое `-99..99` или `null`) | |
-| `combat.rollInitiative` | мастер; игрок — для своих | `{ "combatantIds": [ … ] }` | сервер бросает `1d20` (модификатор — с M4) и записывает результат |
+| `combat.rollInitiative` | мастер; игрок — для своих | `{ "combatantIds": [ … ] }` | сервер бросает `1d20` и записывает результат: стандартный бросок ядра. Бросок по правилам системы делает клиент мастера (`combat.setInitiative`), за игрока — через `character.action` с `combatantId` |
 | `combat.setHidden` | мастер | `{ "combatantId", "hidden" }` | |
 | `combat.next` | мастер; игрок, чей сейчас ход (владелец фишки текущего участника) | `{ "sceneId" }` | ход следующему; после последнего — первому и `round + 1` |
 | `combat.prev` | мастер | `{ "sceneId" }` | ход предыдущему; с первого — последнему и `round − 1`, но не раньше первого хода первого раунда (тогда `conflict`) |
@@ -623,12 +626,12 @@
 | `character.create` (участник) | `{ name, values }` | ack — `Character`; `character.changed` мастеру и владельцу. Система — система кампании; нет её — `conflict`. Владелец — автор; у мастера — `null` |
 | `character.update` (владелец, мастер) | `{ id, name, values }` | `character.changed`; чужой персонаж — `not_found` |
 | `character.delete` (владелец, мастер) | `{ id }` | `character.removed {id}` |
-| `character.action` (владелец, мастер) | `{ id, actionId }` | ack `{ requestId }`; мастеру — преходящее `rules.run`. Хост правил не поднят или мастер не в сети — `unavailable`. Ждущих действий у игрока — до 10, ответа ждём 30 с |
+| `character.action` (владелец, мастер) | `{ id, actionId, combatantId? }` | ack `{ requestId }`; мастеру — преходящее `rules.run`. Хост правил не поднят или мастер не в сети — `unavailable`. Ждущих действий у игрока — до 10, ответа ждём 30 с. С `combatantId` это бросок инициативы участника, `actionId` не нужен; фишка участника должна стоять за этого персонажа (`characterId`), иначе `not_found` |
 | `rules.host` (мастер) | `{ systemId, sheet }` | `rules.sheet { systemId, sheet }` всем. `sheet` — манифест `system.toml` в JSON без скриптов, до 48 КиБ |
 | `character.computed` (мастер) | `{ id, updatedAt, computed }` | если `values` не менялись после `updatedAt` — сохраняется, `character.changed`; иначе ничего (придёт новый расчёт) |
 | `rules.result` (мастер) | `{ requestId, label, lines, rolls, values?, error? }`; `error: "no_system"` — у мастера нет системы персонажа, клиент игрока переводит сам | при `error` — игроку преходящее `rules.failed { requestId, message }`; иначе `values` (если есть — только изменённые действием поля) сливаются с текущими значениями, `character.changed`, итог — `chat.message` с `kind: "action"` от имени игрока. Повторный ответ на тот же `requestId` игнорируется |
 
-- `rules.run`: `{ requestId, playerId, actionId, character: Character }` — действие исполняется на значениях из сообщения.
+- `rules.run`: `{ requestId, playerId, actionId, combatantId?, character: Character }` — действие исполняется на значениях из сообщения. С `combatantId` клиент мастера бросает инициативу (функция `initiative` системы или `1d20`), ставит её `combat.setInitiative` и отвечает `rules.result` без строк; такой ответ не пишется в чат и не меняет лист.
 - В `sync.snapshot` у `game` — `characters` (как выше, никогда не `null`) и `sheet` (`rules.sheet` или `null`, пока клиент мастера не подключился). Лист держится в памяти сервера: после перезапуска его снова присылает клиент мастера.
 - Частота: `character.update` — 10/с, `character.action` — 5/с, `character.create`, `character.delete`, `rules.host` — 2/с.
 

@@ -82,9 +82,9 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 - `campaign.active_scene_id` → `scene(id)` `ON DELETE SET NULL`; добавляется миграцией сцен (`ALTER TABLE`). Удаление активной сцены запрещено командой, `SET NULL` — страховка.
 
 ### Token
-`id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, image_asset_id?, hidden, locked, owners JSON, bars JSON, conditions JSON, created_at, updated_at`
+`id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, image_asset_id?, hidden, locked, owners JSON, bars JSON, conditions JSON, character_id?, created_at, updated_at`
 
-- `scene_id` → `scene(id)` `ON DELETE CASCADE`; `image_asset_id` → `asset(id)` `ON DELETE RESTRICT`. `actor_id` добавит миграция актёров (M4).
+- `scene_id` → `scene(id)` `ON DELETE CASCADE`; `image_asset_id` → `asset(id)` `ON DELETE RESTRICT`; `character_id` → `character(id)` `ON DELETE SET NULL` (миграция 0013): персонаж, за которого стоит фишка, — по нему бросается инициатива.
 - `layer` — `map` \| `tokens` \| `gm` (слой `drawings` — таблица `drawing`).
 - `x`, `y` — `REAL`, центр в пикселях сцены, `0..width`/`0..height`; `w`, `h` — `REAL` 0.25–20 клеток; `rotation` — `REAL` `[0, 360)`, сервер нормализует; `z` — `INTEGER`, при создании без `z` — максимум на сцене + 1.
 - `name` — 0–100 символов; `name_visibility` — `all` \| `hover` \| `gm`.

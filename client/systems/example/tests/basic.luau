@@ -4,6 +4,7 @@
 --   run(action, values, dice)       runs an action; dice are the results the
 --                                   rolls get, in order; returns
 --                                   { say = {...}, rolls = {...}, changes = {...} }
+--   initiative(values, dice)       rolls initiative; returns { value = n, rolls = {...} }
 --   expect_eq(actual, expected, note)
 
 test("defaults", function()
@@ -29,4 +30,8 @@ end)
 test("rest restores health", function()
 	local out = run("rest", { body = 1, hp = 3 }, {})
 	expect_eq(out.changes, { hp = 12 })
+end)
+
+test("initiative adds agility", function()
+	expect_eq(initiative({ agility = 3 }, { 12 }).value, 15)
 end)

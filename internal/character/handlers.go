@@ -45,7 +45,9 @@ type pending struct {
 	playerID   string
 	character  Character
 	actionID   string
-	at         time.Time
+	// combatantID is set for an initiative roll: no chat, no sheet changes.
+	combatantID string
+	at          time.Time
 }
 
 // Register adds the character and rules commands to hub and returns the
@@ -291,12 +293,26 @@ func (r *Rules) action(ctx context.Context, cmd ws.Command, em ws.Emitter) (any,
 	if err := decode(cmd, &in); err != nil {
 		return nil, err
 	}
-	if in.ActionID == "" || len(in.ActionID) > maxActionIDLen {
+	if len(in.CombatantID) > maxActionIDLen {
+		return nil, ws.Errorf(protocol.CodeBadRequest, "combatantId must be at most %d characters", maxActionIDLen)
+	}
+	if in.CombatantID != "" {
+		in.ActionID = ""
+	} else if in.ActionID == "" || len(in.ActionID) > maxActionIDLen {
 		return nil, ws.Errorf(protocol.CodeBadRequest, "actionId must be 1..%d characters", maxActionIDLen)
 	}
 	c, err := r.own(ctx, cmd, in.ID)
 	if err != nil {
 		return nil, err
+	}
+	if in.CombatantID != "" {
+		ok, err := r.chars.StandsFor(ctx, in.CombatantID, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ws.Errorf(protocol.CodeNotFound, "no combatant of this character")
+		}
 	}
 	r.mu.Lock()
 	up := r.sheetOf == cmd.CampaignID && r.sheet != nil && r.sheet.SystemID == c.SystemID
@@ -323,12 +339,13 @@ func (r *Rules) action(ctx context.Context, cmd ws.Command, em ws.Emitter) (any,
 	}
 	r.pending[requestID] = pending{
 		campaignID: cmd.CampaignID, playerID: cmd.Viewer.PlayerID,
-		character: c, actionID: in.ActionID, at: now,
+		character: c, actionID: in.ActionID, combatantID: in.CombatantID, at: now,
 	}
 	r.mu.Unlock()
 
 	em.Transient(protocol.TypeRulesRun, protocol.RulesRun{
-		RequestID: requestID, PlayerID: cmd.Viewer.PlayerID, ActionID: in.ActionID, Character: Info(c),
+		RequestID: requestID, PlayerID: cmd.Viewer.PlayerID, ActionID: in.ActionID,
+		CombatantID: in.CombatantID, Character: Info(c),
 	}, func(v ws.Viewer) bool { return v.IsGM })
 	return protocol.CharacterActionAck{RequestID: requestID}, nil
 }
@@ -358,6 +375,10 @@ func (r *Rules) result(ctx context.Context, cmd ws.Command, em ws.Emitter) (any,
 	}
 	fail := func(message string) {
 		em.Transient(protocol.TypeRulesFailed, protocol.RulesFailed{RequestID: in.RequestID, Message: message}, toPlayer)
+	}
+	// An initiative roll: the GM's client sets it on the tracker itself.
+	if p.combatantID != "" {
+		return nil, nil
 	}
 	if len(bytes.TrimSpace(in.Values)) > 0 {
 		c, err := r.applyChanges(ctx, p.character.ID, in.Values)

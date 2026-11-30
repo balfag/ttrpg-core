@@ -534,7 +534,12 @@ impl App {
 
     /// Sends what the table panel asked for; the preview applies it at once.
     fn table_action(&mut self, action: TableAction) {
-        if let TableAction::PlaceToken { name, owner } = action {
+        if let TableAction::PlaceToken {
+            name,
+            owner,
+            character_id,
+        } = action
+        {
             let hosted_here = match (&self.host.hosting, &self.table) {
                 (Some(h), Some(t)) => h.campaign_id == t.campaign_id,
                 _ => false,
@@ -548,6 +553,7 @@ impl App {
                     self.game.map.centre,
                     &name,
                     owner.as_deref(),
+                    Some(&character_id),
                 );
                 let scene_id = scene.id.clone();
                 live.live.create_token(&scene_id, fields);
@@ -678,6 +684,7 @@ impl App {
                 live.live.host_rules(&system, &engine.package().manifest);
                 self.rules_hosted = Some(system);
             }
+            let campaign_system = table.as_ref().and_then(|t| t.system_id.clone());
             let systems = &self.systems;
             play::serve_rules(
                 &mut live.live,
@@ -686,6 +693,20 @@ impl App {
                 changes.runs,
                 &mut crate::system::dice::RandomDice,
             );
+            let rolls = std::mem::take(&mut live.initiative_rolls);
+            if !rolls.is_empty()
+                && let Some(e) = play::roll_initiative(
+                    &mut live.live,
+                    &live.map,
+                    &live.roster.characters,
+                    |id| systems.engine(id),
+                    campaign_system.as_deref(),
+                    rolls,
+                    &mut crate::system::dice::RandomDice,
+                )
+            {
+                live.notice = Some(e);
+            }
             // A rejected line or roll shows where the GM is looking.
             if let Some(notice) = live.notice.take()
                 && let Some(t) = &mut self.table
@@ -979,7 +1000,19 @@ fn preview_live(gm: bool) -> LiveState {
     } else {
         Vec::new()
     };
-    state.map.loaded(Some("s1".into()), scenes, scene);
+    let mut combatants = vec![
+        serde_json::json!({ "id": "c1", "tokenId": "t1", "name": "Арвен", "initiative": 18, "hidden": false }),
+        serde_json::json!({ "id": "c3", "tokenId": "t3", "name": "Огр", "initiative": 12, "hidden": true }),
+        serde_json::json!({ "id": "c2", "tokenId": "t2", "name": "Борин", "initiative": null, "hidden": false }),
+    ];
+    if !gm {
+        combatants.retain(|c| c["hidden"] == false);
+    }
+    let combat = serde_json::from_value(serde_json::json!({
+        "sceneId": "s1", "round": 2, "turnCombatantId": "c1", "combatants": combatants,
+    }))
+    .ok();
+    state.map.loaded(Some("s1".into()), scenes, scene, combat);
     state.map.rulers.insert(
         "p2".into(),
         (

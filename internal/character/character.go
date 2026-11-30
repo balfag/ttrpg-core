@@ -346,3 +346,19 @@ func (s *Service) CampaignSystem(ctx context.Context, campaignID string) (string
 	}
 	return system.String, nil
 }
+
+// StandsFor says whether a combatant's token stands for the character
+// (token.character_id), so its initiative is rolled with the character's fields.
+func (s *Service) StandsFor(ctx context.Context, combatantID, characterID string) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM combatant cb JOIN token t ON t.id = cb.token_id WHERE cb.id = ? AND t.character_id = ?`,
+		combatantID, characterID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check combatant: %w", err)
+	}
+	return true, nil
+}

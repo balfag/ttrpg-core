@@ -45,7 +45,8 @@
       ],
       "conditions": [
         "prone"
-      ]
+      ],
+      "characterId": null
     }
   }
 }
