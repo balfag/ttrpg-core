@@ -865,7 +865,7 @@ fn tokens_input(
     // for a player, who must not find the doors there.
     let door = world
         .filter(|w| !building && response.hovered() && token_at(view, state, scene, *w).is_none())
-        .filter(|w| gm || !view.tools.sight.hides(scene, *w))
+        .filter(|w| gm || view.tools.sight.sees_near(scene, *w, slop))
         .and_then(|w| crate::ui::walls::wall_at(scene, w, slop, true))
         .cloned();
     if door.is_some() && view.drag.is_none() {

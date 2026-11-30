@@ -175,6 +175,20 @@ impl Sight {
             .unwrap_or(false)
     }
 
+    /// Whether a player sees something within `r` of the point: a door is
+    /// the edge of what they see, so its own line may fall just outside.
+    pub fn sees_near(&self, scene: &Scene, p: Pos2, r: f32) -> bool {
+        [
+            p,
+            p + egui::vec2(r, 0.0),
+            p - egui::vec2(r, 0.0),
+            p + egui::vec2(0.0, r),
+            p - egui::vec2(0.0, r),
+        ]
+        .into_iter()
+        .any(|q| !self.hides(scene, q))
+    }
+
     /// Paints the dark, and the grey of the explored, over the scene. `dir` is
     /// where a player keeps what they explored.
     #[allow(clippy::too_many_arguments)]
