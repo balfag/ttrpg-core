@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use super::doc::{self, Node};
-use super::net::{Call, Hit, PageRef, Reply, SavePage, TrashItem, TreeNode};
+use super::net::{
+    Call, Hit, PageRef, Reply, SavePage, Start, Tag, TagCount, Template, TrashItem, TreeNode,
+};
 
 /// Pause after the last edit before a page is saved.
 pub const SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -14,6 +16,11 @@ pub const SAVE_DELAY: Duration = Duration::from_secs(1);
 pub const SEARCH_DELAY: Duration = Duration::from_millis(250);
 /// Longest title the server takes.
 pub const MAX_TITLE: usize = 200;
+/// Most tags a page carries, and the longest tag name.
+pub const MAX_TAGS: usize = 20;
+pub const MAX_TAG: usize = 40;
+/// Longest template name.
+pub const MAX_TEMPLATE: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loading {
@@ -34,6 +41,8 @@ pub struct PageDoc {
     pub path: Vec<PageRef>,
     pub version: i64,
     pub blocks: Vec<Node>,
+    /// Saved at once, apart from the content.
+    pub tags: Vec<Tag>,
     pub loading: Loading,
     /// Edits count up; `saved` is the count the server has.
     rev: u64,
@@ -66,6 +75,7 @@ impl PageDoc {
             path: Vec::new(),
             version: 0,
             blocks: doc::empty(),
+            tags: Vec::new(),
             loading: Loading::Pending,
             rev: 0,
             saved: 0,
@@ -106,6 +116,11 @@ pub struct Wiki {
     pub campaign_id: String,
     pub tree: Vec<TreeNode>,
     pub trash: Vec<TrashItem>,
+    /// The campaign's tags by name, and the GM's templates.
+    pub tags: Vec<TagCount>,
+    pub templates: Vec<Template>,
+    /// A rename hit another tag's name: the GM confirms the merge.
+    pub tag_taken: Option<(String, String)>,
     pub loaded: bool,
     loading: bool,
     /// Tree rows shown open.
@@ -125,6 +140,9 @@ impl Wiki {
             campaign_id: campaign_id.to_owned(),
             tree: Vec::new(),
             trash: Vec::new(),
+            tags: Vec::new(),
+            templates: Vec::new(),
+            tag_taken: None,
             loaded: false,
             loading: false,
             expanded: HashSet::new(),
@@ -229,14 +247,172 @@ impl Wiki {
         self.opened.push(id.to_owned());
     }
 
-    /// A new empty page under `parent` (the root for `None`); it opens.
-    pub fn create(&mut self, parent: Option<&str>) {
+    /// A new page under `parent` (the root for `None`); it opens.
+    pub fn create(&mut self, parent: Option<&str>, start: Start) {
         if let Some(p) = parent {
             self.expanded.insert(p.to_owned());
         }
         self.calls.push(Call::Create {
             campaign_id: self.campaign_id.clone(),
             parent_id: parent.map(str::to_owned),
+            start,
+        });
+    }
+
+    /// Adds a tag to a page; a name it has (in any case) is not added twice.
+    /// Whether it was added.
+    pub fn add_tag(&mut self, page_id: &str, name: &str) -> bool {
+        // A typed "#" is the tag's mark, not its name.
+        let name: String = name
+            .trim()
+            .trim_start_matches('#')
+            .trim()
+            .chars()
+            .take(MAX_TAG)
+            .collect();
+        let Some(p) = self.pages.get_mut(page_id) else {
+            return false;
+        };
+        if name.is_empty()
+            || p.tags.len() >= MAX_TAGS
+            || p.tags.iter().any(|t| same(&t.name, &name))
+        {
+            return false;
+        }
+        // An existing tag keeps its spelling.
+        let name = self
+            .tags
+            .iter()
+            .find(|t| same(&t.name, &name))
+            .map_or(name, |t| t.name.clone());
+        p.tags.push(Tag {
+            id: String::new(),
+            name,
+        });
+        self.send_tags(page_id);
+        true
+    }
+
+    pub fn remove_tag(&mut self, page_id: &str, at: usize) {
+        if let Some(p) = self.pages.get_mut(page_id)
+            && at < p.tags.len()
+        {
+            p.tags.remove(at);
+            self.send_tags(page_id);
+        }
+    }
+
+    fn send_tags(&mut self, page_id: &str) {
+        if let Some(p) = self.pages.get(page_id) {
+            self.calls.push(Call::SetTags {
+                campaign_id: self.campaign_id.clone(),
+                page_id: page_id.to_owned(),
+                names: p.tags.iter().map(|t| t.name.clone()).collect(),
+            });
+        }
+    }
+
+    /// Existing tags that start with what is typed and the page lacks.
+    pub fn tag_hints(&self, page_id: &str, typed: &str) -> Vec<String> {
+        let typed = typed.trim();
+        let has = |name: &str| {
+            self.pages
+                .get(page_id)
+                .is_some_and(|p| p.tags.iter().any(|t| same(&t.name, name)))
+        };
+        self.tags
+            .iter()
+            .filter(|t| strip_prefix_ci(&t.name, typed).is_some() && !has(&t.name))
+            .map(|t| t.name.clone())
+            .take(8)
+            .collect()
+    }
+
+    /// Searches for the pages with a tag.
+    pub fn filter_tag(&mut self, name: &str) {
+        self.search.query = format!("#{name}");
+        let now = Instant::now();
+        self.search.typed = Some(now.checked_sub(SEARCH_DELAY).unwrap_or(now));
+    }
+
+    /// `merge` after the GM agreed to join it with the tag of that name.
+    pub fn rename_tag(&mut self, id: &str, name: &str, merge: bool) {
+        self.tag_taken = None;
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        // Open pages show the merged tag at once.
+        if merge && let Some(into) = self.tags.iter().find(|t| t.id != id && same(&t.name, name)) {
+            let into = Tag {
+                id: into.id.clone(),
+                name: into.name.clone(),
+            };
+            for p in self.pages.values_mut() {
+                if p.tags.iter().any(|t| t.id == id) {
+                    p.tags.retain(|t| t.id != id && t.id != into.id);
+                    p.tags.push(into.clone());
+                }
+            }
+        }
+        self.calls.push(Call::RenameTag {
+            campaign_id: self.campaign_id.clone(),
+            tag_id: id.to_owned(),
+            name: name.chars().take(MAX_TAG).collect(),
+            merge,
+        });
+    }
+
+    /// Takes the tag off every page; open pages drop it at once.
+    pub fn delete_tag(&mut self, id: &str) {
+        for p in self.pages.values_mut() {
+            p.tags.retain(|t| t.id != id);
+        }
+        self.calls.push(Call::DeleteTag {
+            campaign_id: self.campaign_id.clone(),
+            tag_id: id.to_owned(),
+        });
+    }
+
+    /// A template from a page, named as the page. Its unsaved edits are
+    /// saved first so the template has them.
+    pub fn save_template(&mut self, page_id: &str, untitled: &str) {
+        if let Some(p) = self.pages.get_mut(page_id)
+            && p.dirty()
+            && p.in_flight.is_none()
+            && p.loading == Loading::Ready
+        {
+            self.calls.push(save_call(p, false));
+        }
+        let (title, _) = self.title(page_id);
+        let name = if title.trim().is_empty() {
+            untitled.to_owned()
+        } else {
+            title.trim().chars().take(MAX_TEMPLATE).collect()
+        };
+        self.calls.push(Call::SaveTemplate {
+            campaign_id: self.campaign_id.clone(),
+            page_id: page_id.to_owned(),
+            name,
+        });
+    }
+
+    pub fn rename_template(&mut self, id: &str, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        self.calls.push(Call::RenameTemplate {
+            campaign_id: self.campaign_id.clone(),
+            template_id: id.to_owned(),
+            name: name.chars().take(MAX_TEMPLATE).collect(),
+        });
+    }
+
+    pub fn delete_template(&mut self, id: &str) {
+        self.calls.push(Call::DeleteTemplate {
+            campaign_id: self.campaign_id.clone(),
+            template_id: id.to_owned(),
         });
     }
 
@@ -345,15 +521,19 @@ impl Wiki {
             && now - t >= SEARCH_DELAY
         {
             self.search.typed = None;
-            let query = self.search.query.trim().to_owned();
-            if query.is_empty() {
+            let typed = self.search.query.trim().to_owned();
+            let (tag, words) = parse_query(&typed, &self.tags);
+            if typed.is_empty() || tag == Some(None) {
+                // Nothing typed, or a tag the campaign lacks: nothing found.
+                self.search.seq += 1;
                 self.search.hits.clear();
-                self.search.shown.clear();
+                self.search.shown = typed;
             } else {
                 self.search.seq += 1;
                 self.calls.push(Call::Search {
                     campaign_id: self.campaign_id.clone(),
-                    query,
+                    query: words.to_owned(),
+                    tag_id: tag.flatten(),
                     seq: self.search.seq,
                 });
             }
@@ -390,7 +570,19 @@ impl Wiki {
                 campaign_id,
                 tree,
                 trash,
+                tags,
+                templates,
             } if campaign_id == self.campaign_id => {
+                // Tags renamed or merged show so on open pages.
+                for p in self.pages.values_mut() {
+                    for t in &mut p.tags {
+                        if let Some(now) = tags.iter().find(|n| n.id == t.id) {
+                            t.name = now.name.clone();
+                        }
+                    }
+                }
+                self.tags = tags;
+                self.templates = templates;
                 self.loaded = true;
                 self.loading = false;
                 self.error = None;
@@ -426,6 +618,7 @@ impl Wiki {
                 entry.cover_asset_id = page.cover_asset_id;
                 entry.path = page.path;
                 entry.version = page.version;
+                entry.tags = page.tags;
                 match blocks {
                     Ok(b) => {
                         entry.blocks = b;
@@ -473,6 +666,15 @@ impl Wiki {
                     self.search.shown = self.search.query.trim().to_owned();
                 }
             }
+            Reply::Tagged { page_id, tags } => {
+                // Unless the GM changed them again meanwhile.
+                if let Some(p) = self.pages.get_mut(&page_id)
+                    && sorted_same(&p.tags, &tags)
+                {
+                    p.tags = tags;
+                }
+            }
+            Reply::TagTaken { tag_id, name } => self.tag_taken = Some((tag_id, name)),
             Reply::Failed { code, page_id } => {
                 self.loading = false;
                 match page_id.and_then(|id| self.pages.get_mut(&id)) {
@@ -486,6 +688,63 @@ impl Wiki {
                     _ => self.error = Some(code),
                 }
             }
+        }
+    }
+}
+
+/// Tag names are the same in any case.
+fn same(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// The same names in any order.
+fn sorted_same(a: &[Tag], b: &[Tag]) -> bool {
+    let key = |t: &[Tag]| {
+        let mut v: Vec<String> = t.iter().map(|t| t.name.trim().to_lowercase()).collect();
+        v.sort();
+        v
+    };
+    key(a) == key(b)
+}
+
+/// `s` without `prefix` at its start, ignoring case.
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut rest = s.char_indices();
+    for want in prefix.chars() {
+        let (_, got) = rest.next()?;
+        if !got.to_lowercase().eq(want.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(rest.next().map_or("", |(at, _)| &s[at..]))
+}
+
+/// Splits a search into a tag and words: `#name words`. The tag is
+/// `Some(None)` when the campaign has no tag of that name. The longest name
+/// wins, so names with spaces work.
+pub fn parse_query<'a>(q: &'a str, tags: &[TagCount]) -> (Option<Option<String>>, &'a str) {
+    let q = q.trim();
+    let Some(after) = q.strip_prefix('#') else {
+        return (None, q);
+    };
+    let best = tags
+        .iter()
+        .filter_map(|t| {
+            let rest = strip_prefix_ci(after, &t.name)?;
+            (rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some((
+                t.name.chars().count(),
+                &t.id,
+                rest,
+            ))
+        })
+        .max_by_key(|(n, _, _)| *n);
+    match best {
+        Some((_, id, rest)) => (Some(Some(id.clone())), rest.trim()),
+        None => {
+            let rest = after
+                .find(char::is_whitespace)
+                .map_or("", |at| &after[at..]);
+            (Some(None), rest.trim())
         }
     }
 }
@@ -535,6 +794,7 @@ mod tests {
             cover_asset_id: None,
             content: json!({"type": "doc", "content": [{"type": "paragraph",
                 "content": [{"type": "text", "text": "Привет"}]}]}),
+            tags: Vec::new(),
             path: Vec::new(),
             version,
             updated_at: 0,
@@ -553,6 +813,8 @@ mod tests {
                 node("a1", Some("a"), 0),
             ],
             trash: Vec::new(),
+            tags: Vec::new(),
+            templates: Vec::new(),
         });
         w
     }
@@ -703,7 +965,7 @@ mod tests {
     #[test]
     fn a_created_page_opens() {
         let mut w = loaded();
-        w.create(Some("b"));
+        w.create(Some("b"), Start::Blank);
         assert!(w.expanded.contains("b"));
         assert!(matches!(&w.take_calls()[0], Call::Create { parent_id: Some(p), .. } if p == "b"));
         w.apply(Reply::Created(page("n", 1)));
@@ -737,5 +999,29 @@ mod tests {
             hits: vec![],
         });
         assert_eq!(w.search.shown, "тав");
+    }
+
+    #[test]
+    fn a_search_names_a_tag_with_a_hash() {
+        let tags = vec![
+            TagCount {
+                id: "1".into(),
+                name: "Город".into(),
+                page_count: 1,
+            },
+            TagCount {
+                id: "2".into(),
+                name: "Город мёртвых".into(),
+                page_count: 1,
+            },
+        ];
+        assert_eq!(parse_query("маяк", &tags), (None, "маяк"));
+        assert_eq!(parse_query("#город", &tags), (Some(Some("1".into())), ""));
+        assert_eq!(
+            parse_query("#ГОРОД мёртвых склеп", &tags),
+            (Some(Some("2".into())), "склеп")
+        );
+        assert_eq!(parse_query("#городской", &tags), (Some(None), ""));
+        assert_eq!(parse_query("#нет слова", &tags), (Some(None), "слова"));
     }
 }
