@@ -11,8 +11,12 @@ use eframe::egui::{
 use crate::i18n::{Key, Lang, tr};
 use crate::theme::{color, family};
 use crate::ui::workspace::hint;
-use crate::wiki::net::TreeNode;
-use crate::wiki::state::{Loading, MAX_TITLE, SaveState, Wiki};
+use crate::wiki::doc;
+use crate::wiki::net::{Start, Template, TreeNode};
+use crate::wiki::state::{
+    Loading, MAX_TAG, MAX_TAGS, MAX_TEMPLATE, MAX_TITLE, SaveState, Wiki, parse_query,
+};
+use crate::wiki::templates::Builtin;
 
 const ROW: f32 = 26.0;
 const INDENT: f32 = 14.0;
@@ -38,8 +42,9 @@ pub fn tab_title(lang: Lang, wiki: Option<&Wiki>, id: &str) -> String {
 enum TreeAct {
     Open(String),
     Toggle(String),
-    Create(Option<String>),
+    Create(Option<String>, Start),
     Delete(String),
+    SaveTemplate(String),
     Move {
         id: String,
         parent: Option<String>,
@@ -64,9 +69,7 @@ pub fn tree(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, shown: &[String]) {
         let add = ui
             .add(egui::Button::new(RichText::new("+").size(16.0)).min_size(vec2(26.0, 24.0)))
             .on_hover_text(tr(lang, Key::WikiNewPage));
-        if add.clicked() {
-            acts.push(TreeAct::Create(None));
-        }
+        new_page_popup(lang, &wiki.templates, &add, None, &mut acts);
     });
     ui.add_space(6.0);
     if let Some(code) = &wiki.error {
@@ -91,13 +94,15 @@ pub fn tree(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, shown: &[String]) {
         hint(ui, tr(lang, Key::WikiEmpty));
         ui.add_space(8.0);
         if ui.button(tr(lang, Key::WikiCreateFirst)).clicked() {
-            acts.push(TreeAct::Create(None));
+            acts.push(TreeAct::Create(None, Start::Blank));
         }
     } else {
         rows(ui, lang, wiki, None, 0, shown, &mut acts);
     }
 
     ui.add_space(16.0);
+    tags(ui, lang, wiki);
+    templates(ui, lang, wiki);
     trash(ui, lang, wiki);
 
     for act in acts {
@@ -108,8 +113,9 @@ pub fn tree(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, shown: &[String]) {
                     wiki.expanded.insert(id);
                 }
             }
-            TreeAct::Create(parent) => wiki.create(parent.as_deref()),
+            TreeAct::Create(parent, start) => wiki.create(parent.as_deref(), start),
             TreeAct::Delete(id) => wiki.delete(&id),
+            TreeAct::SaveTemplate(id) => wiki.save_template(&id, tr(lang, Key::WikiUntitled)),
             TreeAct::Move { id, parent, index } => wiki.move_page(&id, parent.as_deref(), index),
         }
     }
@@ -128,7 +134,17 @@ fn rows(
     for (i, node) in children.iter().enumerate() {
         let has_children = !wiki.children(Some(&node.id)).is_empty();
         let open = wiki.expanded.contains(&node.id);
-        let (button, row_resp) = row(ui, lang, node, depth, has_children, open, shown, acts);
+        let (button, row_resp) = row(
+            ui,
+            lang,
+            &wiki.templates,
+            node,
+            depth,
+            has_children,
+            open,
+            shown,
+            acts,
+        );
         // The row's menu moves it among its siblings and levels.
         menu_acts(lang, wiki, node, &children, i, (&button, &row_resp), acts);
         if has_children && open {
@@ -141,6 +157,7 @@ fn rows(
 fn row(
     ui: &mut Ui,
     lang: Lang,
+    templates: &[Template],
     node: &TreeNode,
     depth: usize,
     has_children: bool,
@@ -200,28 +217,25 @@ fn row(
             color::TEXT
         },
     );
-    if hovered {
-        let add = Rect::from_min_size(pos2(rect.right() - 24.0, rect.top()), vec2(22.0, ROW));
-        let b = ui
-            .put(
-                add,
-                egui::Button::new(RichText::new("+").color(color::TEXT_MUTED)).frame(false),
-            )
-            .on_hover_text(tr(lang, Key::WikiSubpage));
-        if b.clicked() {
-            acts.push(TreeAct::Create(Some(node.id.clone())));
-        }
-    }
     if resp.clicked() {
         acts.push(TreeAct::Open(node.id.clone()));
     }
-    // The row's menu: on its "⋯" button or a right click.
-    let dots = Rect::from_min_size(pos2(rect.right() - 48.0, rect.top()), vec2(22.0, ROW));
+    // The buttons stay (unseen) off hover so their menus stay open.
     let tint = if hovered {
         color::TEXT_MUTED
     } else {
         Color32::TRANSPARENT
     };
+    let add = Rect::from_min_size(pos2(rect.right() - 24.0, rect.top()), vec2(22.0, ROW));
+    let b = ui
+        .put(
+            add,
+            egui::Button::new(RichText::new("+").color(tint)).frame(false),
+        )
+        .on_hover_text(tr(lang, Key::WikiSubpage));
+    new_page_popup(lang, templates, &b, Some(&node.id), acts);
+    // The row's menu: on its "⋯" button or a right click.
+    let dots = Rect::from_min_size(pos2(rect.right() - 48.0, rect.top()), vec2(22.0, ROW));
     let m = ui
         .put(
             dots,
@@ -243,8 +257,11 @@ fn menu_acts(
 ) {
     let items = |ui: &mut Ui, acts: &mut Vec<TreeAct>| {
         let parent = node.parent_id.clone();
-        if ui.button(tr(lang, Key::WikiSubpage)).clicked() {
-            acts.push(TreeAct::Create(Some(node.id.clone())));
+        ui.menu_button(tr(lang, Key::WikiSubpage), |ui| {
+            new_page_items(ui, lang, &wiki.templates, Some(&node.id), acts);
+        });
+        if node.kind == "page" && ui.button(tr(lang, Key::WikiSaveAsTemplate)).clicked() {
+            acts.push(TreeAct::SaveTemplate(node.id.clone()));
         }
         ui.separator();
         if i > 0 && ui.button(tr(lang, Key::WikiMoveUp)).clicked() {
@@ -314,12 +331,84 @@ fn menu_acts(
     });
 }
 
+/// The menu of a "+" button: a blank page or one from a template.
+fn new_page_popup(
+    lang: Lang,
+    templates: &[Template],
+    button: &egui::Response,
+    parent: Option<&str>,
+    acts: &mut Vec<TreeAct>,
+) {
+    egui::Popup::menu(button).show(|ui| {
+        let before = acts.len();
+        new_page_items(ui, lang, templates, parent, acts);
+        if acts.len() > before {
+            ui.close();
+        }
+    });
+}
+
+fn new_page_items(
+    ui: &mut Ui,
+    lang: Lang,
+    templates: &[Template],
+    parent: Option<&str>,
+    acts: &mut Vec<TreeAct>,
+) {
+    ui.set_min_width(220.0);
+    let parent = parent.map(str::to_owned);
+    if ui
+        .button(format!("📄  {}", tr(lang, Key::WikiBlankPage)))
+        .clicked()
+    {
+        acts.push(TreeAct::Create(parent.clone(), Start::Blank));
+    }
+    ui.separator();
+    for t in Builtin::ALL {
+        if ui
+            .button(format!("{}  {}", t.icon(), tr(lang, t.name())))
+            .clicked()
+        {
+            acts.push(TreeAct::Create(
+                parent.clone(),
+                Start::Content {
+                    icon: t.icon().to_owned(),
+                    content: doc::to_json(&t.blocks(lang)),
+                },
+            ));
+        }
+    }
+    if !templates.is_empty() {
+        ui.separator();
+        ui.label(
+            RichText::new(tr(lang, Key::WikiOwnTemplates))
+                .size(12.0)
+                .color(color::TEXT_MUTED),
+        );
+        for t in templates {
+            let icon = if t.icon.is_empty() { "📄" } else { &t.icon };
+            if ui.button(format!("{icon}  {}", t.name)).clicked() {
+                acts.push(TreeAct::Create(
+                    parent.clone(),
+                    Start::Template(t.id.clone()),
+                ));
+            }
+        }
+    }
+}
+
 /// Search results with their snippets.
 fn hits(ui: &mut Ui, lang: Lang, wiki: &Wiki, acts: &mut Vec<TreeAct>) {
     let s = &wiki.search;
     if s.hits.is_empty() {
         if s.shown == s.query.trim() {
-            hint(ui, tr(lang, Key::WikiNoResults));
+            let unknown = matches!(parse_query(&s.shown, &wiki.tags).0, Some(None));
+            let key = if unknown {
+                Key::WikiUnknownTag
+            } else {
+                Key::WikiNoResults
+            };
+            hint(ui, tr(lang, key));
         } else {
             hint(ui, tr(lang, Key::WikiLoading));
         }
@@ -388,6 +477,259 @@ fn hits(ui: &mut Ui, lang: Lang, wiki: &Wiki, acts: &mut Vec<TreeAct>) {
             acts.push(TreeAct::Open(hit.id.clone()));
         }
     }
+}
+
+/// A name being changed in a tree section: whose, and the text so far.
+type Renaming = Option<(String, String)>;
+
+/// The campaign's tags: a click shows their pages; rename, merge, delete.
+fn tags(ui: &mut Ui, lang: Lang, wiki: &mut Wiki) {
+    let rename_id = egui::Id::unique(("wiki-tag-rename", &wiki.campaign_id));
+    let confirm_id = egui::Id::unique(("wiki-tag-delete", &wiki.campaign_id));
+    let mut renaming: Renaming = ui.data(|d| d.get_temp(rename_id)).flatten();
+    let mut confirm: Option<String> = ui.data(|d| d.get_temp(confirm_id)).flatten();
+    let mut filter = None;
+    let mut rename = None;
+    let mut delete = None;
+    let mut merge = None;
+    let title = if wiki.tags.is_empty() {
+        tr(lang, Key::WikiTags).to_owned()
+    } else {
+        format!("{} · {}", tr(lang, Key::WikiTags), wiki.tags.len())
+    };
+    egui::CollapsingHeader::new(RichText::new(title).color(color::TEXT_MUTED))
+        .id_salt(("wiki-tags", &wiki.campaign_id))
+        .default_open(false)
+        .show(ui, |ui| {
+            if wiki.tags.is_empty() {
+                hint(ui, tr(lang, Key::WikiTagsEmpty));
+                return;
+            }
+            for tag in &wiki.tags {
+                if let Some((id, text)) = &mut renaming
+                    && *id == tag.id
+                {
+                    if let Some(done) = name_field(ui, text, MAX_TAG) {
+                        if done {
+                            rename = Some((tag.id.clone(), text.clone()));
+                        }
+                        renaming = None;
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        let name = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(format!("# {}", tag.name)).color(color::TEXT),
+                                )
+                                .truncate()
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(tr(lang, Key::WikiShowTagged));
+                        if name.clicked() {
+                            filter = Some(tag.name.clone());
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let m = ui.small_button("⋯");
+                            egui::Popup::menu(&m).show(|ui| {
+                                ui.set_min_width(180.0);
+                                if ui.button(tr(lang, Key::WikiShowTagged)).clicked() {
+                                    filter = Some(tag.name.clone());
+                                }
+                                if ui.button(tr(lang, Key::WikiRename)).clicked() {
+                                    renaming = Some((tag.id.clone(), tag.name.clone()));
+                                }
+                                if ui
+                                    .button(
+                                        RichText::new(tr(lang, Key::WikiDelete))
+                                            .color(color::DANGER),
+                                    )
+                                    .clicked()
+                                {
+                                    confirm = Some(tag.id.clone());
+                                }
+                            });
+                            ui.label(
+                                RichText::new(tag.page_count.to_string())
+                                    .size(12.0)
+                                    .color(color::TEXT_MUTED),
+                            );
+                        });
+                    });
+                }
+                if wiki.tag_taken.as_ref().is_some_and(|(id, _)| *id == tag.id) {
+                    ui.label(RichText::new(tr(lang, Key::WikiTagMergeConfirm)).color(color::TEXT));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr(lang, Key::WikiMerge)).clicked() {
+                            merge = Some(true);
+                        }
+                        if ui.button(tr(lang, Key::WikiNo)).clicked() {
+                            merge = Some(false);
+                        }
+                    });
+                }
+                if confirm.as_deref() == Some(tag.id.as_str()) {
+                    ui.label(
+                        RichText::new(tr(lang, Key::WikiTagDeleteConfirm)).color(color::DANGER),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(RichText::new(tr(lang, Key::WikiYes)).color(color::DANGER))
+                            .clicked()
+                        {
+                            delete = Some(tag.id.clone());
+                        }
+                        if ui.button(tr(lang, Key::WikiNo)).clicked() {
+                            confirm = None;
+                        }
+                    });
+                }
+            }
+        });
+    if delete.is_some() {
+        confirm = None;
+    }
+    ui.data_mut(|d| {
+        d.insert_temp(rename_id, renaming);
+        d.insert_temp(confirm_id, confirm);
+    });
+    if let Some(name) = filter {
+        wiki.filter_tag(&name);
+    }
+    if let Some((id, name)) = rename {
+        wiki.rename_tag(&id, &name, false);
+    }
+    match merge {
+        Some(true) => {
+            if let Some((id, name)) = wiki.tag_taken.clone() {
+                wiki.rename_tag(&id, &name, true);
+            }
+        }
+        Some(false) => wiki.tag_taken = None,
+        None => {}
+    }
+    if let Some(id) = delete {
+        wiki.delete_tag(&id);
+    }
+}
+
+/// The GM's own templates: rename and delete.
+fn templates(ui: &mut Ui, lang: Lang, wiki: &mut Wiki) {
+    let rename_id = egui::Id::unique(("wiki-template-rename", &wiki.campaign_id));
+    let confirm_id = egui::Id::unique(("wiki-template-delete", &wiki.campaign_id));
+    let mut renaming: Renaming = ui.data(|d| d.get_temp(rename_id)).flatten();
+    let mut confirm: Option<String> = ui.data(|d| d.get_temp(confirm_id)).flatten();
+    let mut rename = None;
+    let mut delete = None;
+    let title = if wiki.templates.is_empty() {
+        tr(lang, Key::WikiTemplates).to_owned()
+    } else {
+        format!(
+            "{} · {}",
+            tr(lang, Key::WikiTemplates),
+            wiki.templates.len()
+        )
+    };
+    egui::CollapsingHeader::new(RichText::new(title).color(color::TEXT_MUTED))
+        .id_salt(("wiki-templates", &wiki.campaign_id))
+        .default_open(false)
+        .show(ui, |ui| {
+            if wiki.templates.is_empty() {
+                ui.label(
+                    RichText::new(tr(lang, Key::WikiTemplatesEmpty))
+                        .size(12.0)
+                        .color(color::TEXT_MUTED),
+                );
+                return;
+            }
+            for t in &wiki.templates {
+                if let Some((id, text)) = &mut renaming
+                    && *id == t.id
+                {
+                    if let Some(done) = name_field(ui, text, MAX_TEMPLATE) {
+                        if done {
+                            rename = Some((t.id.clone(), text.clone()));
+                        }
+                        renaming = None;
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        let icon = if t.icon.is_empty() { "📄" } else { &t.icon };
+                        ui.add(
+                            egui::Label::new(format!("{icon}  {}", t.name))
+                                .truncate()
+                                .selectable(false),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .small_button("✕")
+                                .on_hover_text(tr(lang, Key::WikiDelete))
+                                .clicked()
+                            {
+                                confirm = Some(t.id.clone());
+                            }
+                            if ui
+                                .small_button("✎")
+                                .on_hover_text(tr(lang, Key::WikiRename))
+                                .clicked()
+                            {
+                                renaming = Some((t.id.clone(), t.name.clone()));
+                            }
+                        });
+                    });
+                }
+                if confirm.as_deref() == Some(t.id.as_str()) {
+                    ui.label(
+                        RichText::new(tr(lang, Key::WikiTemplateDeleteConfirm))
+                            .color(color::DANGER),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(RichText::new(tr(lang, Key::WikiYes)).color(color::DANGER))
+                            .clicked()
+                        {
+                            delete = Some(t.id.clone());
+                        }
+                        if ui.button(tr(lang, Key::WikiNo)).clicked() {
+                            confirm = None;
+                        }
+                    });
+                }
+            }
+        });
+    if delete.is_some() {
+        confirm = None;
+    }
+    ui.data_mut(|d| {
+        d.insert_temp(rename_id, renaming);
+        d.insert_temp(confirm_id, confirm);
+    });
+    if let Some((id, name)) = rename {
+        wiki.rename_template(&id, &name);
+    }
+    if let Some(id) = delete {
+        wiki.delete_template(&id);
+    }
+}
+
+/// A field for a new name, focused: `Some(true)` on Enter, `Some(false)` on
+/// Escape or a click away, `None` while typing.
+fn name_field(ui: &mut Ui, text: &mut String, max: usize) -> Option<bool> {
+    let r = ui.add(
+        TextEdit::singleline(text)
+            .char_limit(max)
+            .desired_width(f32::INFINITY),
+    );
+    if !r.has_focus() && !r.lost_focus() {
+        r.request_focus();
+        return None;
+    }
+    if r.lost_focus() {
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        return Some(enter && !text.trim().is_empty());
+    }
+    None
 }
 
 /// The trash: pages deleted in the last 30 days.
@@ -507,6 +849,16 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
                 .collect()
         })
         .unwrap_or_default();
+    // Tags to suggest for what is typed in the tag field.
+    let typed: String = ui
+        .data(|d| d.get_temp(tag_field_id(id)))
+        .unwrap_or_default();
+    let hints = if typed.trim().is_empty() {
+        Vec::new()
+    } else {
+        wiki.tag_hints(id, &typed)
+    };
+    let mut tag_act = None;
     let Some(p) = wiki.pages.get_mut(id) else {
         hint(ui, tr(lang, Key::WikiGone));
         return;
@@ -637,6 +989,12 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
                     );
                 }
             });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_row_height(22.0);
+                ui.add_space(inset);
+                tag_row(ui, lang, id, &p.tags, &hints, &mut tag_act);
+            });
             ui.add_space(14.0);
             if editor::show(ui, lang, id, &mut p.blocks) {
                 changed = true;
@@ -646,6 +1004,14 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
 
     if changed {
         wiki.edited(id);
+    }
+    match tag_act {
+        Some(TagAct::Add(name)) => {
+            wiki.add_tag(id, &name);
+        }
+        Some(TagAct::Remove(at)) => wiki.remove_tag(id, at),
+        Some(TagAct::Filter(name)) => wiki.filter_tag(&name),
+        None => {}
     }
     match fix {
         Some(Fix::Theirs) => wiki.take_theirs(id),
@@ -664,6 +1030,170 @@ enum Fix {
     Retry,
 }
 
+/// What the page's tag row asked for.
+enum TagAct {
+    Add(String),
+    Remove(usize),
+    /// Show the pages with the tag.
+    Filter(String),
+}
+
+fn tag_field_id(page_id: &str) -> egui::Id {
+    egui::Id::unique(("wiki-tag-field", page_id))
+}
+
+/// The page's tags as chips and a field that adds one, with suggestions.
+fn tag_row(
+    ui: &mut Ui,
+    lang: Lang,
+    page_id: &str,
+    tags: &[crate::wiki::net::Tag],
+    hints: &[String],
+    act: &mut Option<TagAct>,
+) {
+    for (i, tag) in tags.iter().enumerate() {
+        Frame::NONE
+            .fill(color::CARD)
+            .stroke(Stroke::new(1.0, color::BORDER))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin {
+                left: 8,
+                right: 4,
+                top: 1,
+                bottom: 1,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // One line, centred, so every chip sits alike.
+                let (name, x) = ui
+                    .allocate_ui_with_layout(
+                        vec2(0.0, 18.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let name = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(format!("# {}", tag.name))
+                                            .size(12.0)
+                                            .color(color::TEXT),
+                                    )
+                                    .selectable(false)
+                                    .sense(Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(tr(lang, Key::WikiShowTagged));
+                            let x = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("✕").size(10.0).color(color::TEXT_MUTED),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text(tr(lang, Key::WikiRemoveTag));
+                            (name, x)
+                        },
+                    )
+                    .inner;
+                if name.clicked() {
+                    *act = Some(TagAct::Filter(tag.name.clone()));
+                }
+                if x.clicked() {
+                    *act = Some(TagAct::Remove(i));
+                }
+            });
+    }
+    if tags.len() >= MAX_TAGS {
+        ui.label(
+            RichText::new(tr(lang, Key::WikiTagsFull))
+                .size(12.0)
+                .color(color::TEXT_MUTED),
+        );
+        return;
+    }
+    let field_id = tag_field_id(page_id);
+    let sel_id = field_id.with("sel");
+    let mut text: String = ui.data(|d| d.get_temp(field_id)).unwrap_or_default();
+    let mut sel: Option<usize> = ui.data(|d| d.get_temp(sel_id)).flatten();
+    // Backspace takes a tag off only from a field already empty.
+    let was_empty = text.is_empty();
+    let r = ui.add(
+        TextEdit::singleline(&mut text)
+            .id(field_id.with("edit"))
+            .hint_text(format!("+ {}", tr(lang, Key::WikiAddTag)))
+            .frame(Frame::NONE)
+            .font(FontId::new(12.0, FontFamily::Proportional))
+            .char_limit(MAX_TAG)
+            .desired_width(140.0),
+    );
+    if r.changed() {
+        sel = None;
+    }
+    if r.has_focus() && !hints.is_empty() {
+        let (down, up) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::ArrowUp),
+            )
+        });
+        if down {
+            sel = Some(sel.map_or(0, |s| (s + 1) % hints.len()));
+        }
+        if up {
+            sel = Some(sel.map_or(hints.len() - 1, |s| (s + hints.len() - 1) % hints.len()));
+        }
+    }
+    let sel_hint = sel.and_then(|s| hints.get(s)).cloned();
+    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let name = sel_hint.unwrap_or_else(|| text.trim().to_owned());
+        if !name.is_empty() {
+            *act = Some(TagAct::Add(name));
+        }
+        text.clear();
+        sel = None;
+        // Ready for the next tag.
+        r.request_focus();
+    } else if r.has_focus()
+        && was_empty
+        && !tags.is_empty()
+        && ui.input(|i| i.key_pressed(egui::Key::Backspace))
+    {
+        *act = Some(TagAct::Remove(tags.len() - 1));
+    }
+    // Suggestions below the field; a click on one counts though the field
+    // loses focus on the press.
+    let area_id = field_id.with("hints");
+    let last: Option<Rect> = ui.data(|d| d.get_temp(area_id));
+    let over = last.is_some_and(|rect| ui.rect_contains_pointer(rect));
+    if !hints.is_empty() && (r.has_focus() || over) {
+        let shown = egui::Area::new(area_id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.rect.left_bottom() + vec2(0.0, 4.0))
+            .show(ui.ctx(), |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(160.0);
+                    for (i, h) in hints.iter().enumerate() {
+                        let b = ui.add(
+                            egui::Button::selectable(sel == Some(i), format!("# {h}"))
+                                .min_size(vec2(150.0, 0.0)),
+                        );
+                        if b.clicked() {
+                            *act = Some(TagAct::Add(h.clone()));
+                            text.clear();
+                            sel = None;
+                        }
+                    }
+                });
+            });
+        ui.data_mut(|d| d.insert_temp(area_id, shown.response.rect));
+    } else {
+        ui.data_mut(|d| d.remove::<Rect>(area_id));
+    }
+    ui.data_mut(|d| {
+        d.insert_temp(field_id, text);
+        d.insert_temp(sel_id, sel);
+    });
+}
+
 /// A line across the page with buttons, for what the GM must decide.
 fn banner(ui: &mut Ui, text: &str, buttons: impl FnOnce(&mut Ui)) {
     Frame::NONE
@@ -680,4 +1210,98 @@ fn banner(ui: &mut Ui, text: &str, buttons: impl FnOnce(&mut Ui)) {
             });
         });
     ui.add_space(6.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wiki::preview::Fake;
+    use egui::{Key as K, Modifiers};
+
+    fn settle(wiki: &mut Wiki, fake: &mut Fake) {
+        loop {
+            let calls = wiki.take_calls();
+            if calls.is_empty() {
+                break;
+            }
+            for c in calls {
+                for r in fake.answer(c) {
+                    wiki.apply(r);
+                }
+            }
+        }
+    }
+
+    fn frame(ctx: &egui::Context, wiki: &mut Wiki, id: &str, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| page(ui, Lang::Ru, wiki, id));
+        out.textures_delta.clear();
+    }
+
+    fn key(key: K) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn names(wiki: &Wiki, id: &str) -> Vec<String> {
+        wiki.pages[id].tags.iter().map(|t| t.name.clone()).collect()
+    }
+
+    #[test]
+    fn tags_are_typed_under_the_title() {
+        let mut fake = Fake::new("c");
+        let mut wiki = Wiki::new("c");
+        wiki.ensure_loaded();
+        settle(&mut wiki, &mut fake);
+        let id = wiki.children(None)[0].id.clone();
+        wiki.open(&id);
+        settle(&mut wiki, &mut fake);
+        assert_eq!(names(&wiki, &id), ["Локация", "Побережье"]);
+
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut wiki, &id, vec![]);
+        ctx.memory_mut(|m| m.request_focus(tag_field_id(&id).with("edit")));
+        frame(&ctx, &mut wiki, &id, vec![]);
+        // A new name and Enter: a new tag; the field stays for the next.
+        frame(
+            &ctx,
+            &mut wiki,
+            &id,
+            vec![egui::Event::Text("Нежить".into())],
+        );
+        frame(&ctx, &mut wiki, &id, vec![key(K::Enter)]);
+        settle(&mut wiki, &mut fake);
+        assert_eq!(names(&wiki, &id), ["Локация", "Нежить", "Побережье"]);
+        frame(&ctx, &mut wiki, &id, vec![]);
+        // A suggestion picked with the arrows.
+        frame(&ctx, &mut wiki, &id, vec![egui::Event::Text("т".into())]);
+        frame(&ctx, &mut wiki, &id, vec![]);
+        frame(&ctx, &mut wiki, &id, vec![key(K::ArrowDown)]);
+        frame(&ctx, &mut wiki, &id, vec![key(K::Enter)]);
+        settle(&mut wiki, &mut fake);
+        assert_eq!(
+            names(&wiki, &id),
+            ["Локация", "Нежить", "Побережье", "Таверна"]
+        );
+        // Deleting a typed letter keeps the tags; Backspace in the empty
+        // field takes the last one off.
+        frame(&ctx, &mut wiki, &id, vec![egui::Event::Text("ж".into())]);
+        frame(&ctx, &mut wiki, &id, vec![key(K::Backspace)]);
+        settle(&mut wiki, &mut fake);
+        assert_eq!(names(&wiki, &id).len(), 4);
+        frame(&ctx, &mut wiki, &id, vec![]);
+        frame(&ctx, &mut wiki, &id, vec![key(K::Backspace)]);
+        settle(&mut wiki, &mut fake);
+        assert_eq!(names(&wiki, &id), ["Локация", "Нежить", "Побережье"]);
+        assert!(wiki.tags.iter().any(|t| t.name == "Нежить"));
+    }
 }

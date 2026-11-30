@@ -33,6 +33,45 @@ pub struct PageRef {
     pub icon: String,
 }
 
+/// A tag on a page.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+}
+
+/// A tag of the campaign and how many live pages carry it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagCount {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub page_count: i64,
+}
+
+/// A page template the GM saved.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Template {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+}
+
+/// What a new page starts with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Start {
+    Blank,
+    /// A built-in template, made in the client.
+    Content {
+        icon: String,
+        content: Value,
+    },
+    /// One of the GM's templates on the server.
+    Template(String),
+}
+
 /// A page as the server sends it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +89,8 @@ pub struct Page {
     #[serde(default)]
     pub cover_asset_id: Option<String>,
     pub content: Value,
+    #[serde(default)]
+    pub tags: Vec<Tag>,
     #[serde(default)]
     pub path: Vec<PageRef>,
     pub version: i64,
@@ -108,7 +149,7 @@ pub struct SavePage {
 /// A request of the wiki.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
-    /// The tree and the trash.
+    /// The tree, the trash, the tags and the templates.
     Load {
         campaign_id: String,
     },
@@ -118,6 +159,7 @@ pub enum Call {
     Create {
         campaign_id: String,
         parent_id: Option<String>,
+        start: Start,
     },
     Save {
         page_id: String,
@@ -145,10 +187,44 @@ pub enum Call {
     EmptyTrash {
         campaign_id: String,
     },
+    /// Words to find, a tag the pages must carry, or both.
     Search {
         campaign_id: String,
         query: String,
+        tag_id: Option<String>,
         seq: u64,
+    },
+    /// The page's tags become `names`; new names make new tags.
+    SetTags {
+        campaign_id: String,
+        page_id: String,
+        names: Vec<String>,
+    },
+    /// `merge` joins it with a tag of the same name.
+    RenameTag {
+        campaign_id: String,
+        tag_id: String,
+        name: String,
+        merge: bool,
+    },
+    DeleteTag {
+        campaign_id: String,
+        tag_id: String,
+    },
+    /// A template from the page's icon and content.
+    SaveTemplate {
+        campaign_id: String,
+        page_id: String,
+        name: String,
+    },
+    RenameTemplate {
+        campaign_id: String,
+        template_id: String,
+        name: String,
+    },
+    DeleteTemplate {
+        campaign_id: String,
+        template_id: String,
     },
 }
 
@@ -160,6 +236,8 @@ pub enum Reply {
         campaign_id: String,
         tree: Vec<TreeNode>,
         trash: Vec<TrashItem>,
+        tags: Vec<TagCount>,
+        templates: Vec<Template>,
     },
     Opened(Box<Page>),
     /// A new page; the tree is reloaded alongside.
@@ -180,6 +258,16 @@ pub enum Reply {
         campaign_id: String,
         seq: u64,
         hits: Vec<Hit>,
+    },
+    /// The page's tags as the server stored them.
+    Tagged {
+        page_id: String,
+        tags: Vec<Tag>,
+    },
+    /// Another tag has the name: renaming would merge them.
+    TagTaken {
+        tag_id: String,
+        name: String,
     },
     /// Anything else failed; `page_id` when it was a page's save or load.
     Failed {
@@ -214,10 +302,22 @@ fn load(api: &Api, campaign_id: &str) -> Result<Reply> {
         &format!("/api/campaigns/{campaign_id}/wiki/trash"),
         None,
     )?)?;
+    let tags: Vec<TagCount> = serde_json::from_value(api.json(
+        "GET",
+        &format!("/api/campaigns/{campaign_id}/wiki/tags"),
+        None,
+    )?)?;
+    let templates: Vec<Template> = serde_json::from_value(api.json(
+        "GET",
+        &format!("/api/campaigns/{campaign_id}/wiki/templates"),
+        None,
+    )?)?;
     Ok(Reply::Loaded {
         campaign_id: campaign_id.to_owned(),
         tree: tree.pages,
         trash,
+        tags,
+        templates,
     })
 }
 
@@ -250,8 +350,17 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
         Call::Create {
             campaign_id,
             parent_id,
+            start,
         } => {
-            let body = json!({ "parentId": parent_id, "kind": "page", "title": "" });
+            let mut body = json!({ "parentId": parent_id, "kind": "page", "title": "" });
+            match start {
+                Start::Blank => {}
+                Start::Content { icon, content } => {
+                    body["icon"] = json!(icon);
+                    body["content"] = content;
+                }
+                Start::Template(id) => body["templateId"] = json!(id),
+            }
             match api
                 .json(
                     "POST",
@@ -329,12 +438,16 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
         Call::Search {
             campaign_id,
             query,
+            tag_id,
             seq,
         } => {
-            let path = format!(
+            let mut path = format!(
                 "/api/campaigns/{campaign_id}/wiki/search?limit=20&q={}",
                 encode(&query)
             );
+            if let Some(tag) = tag_id {
+                path.push_str(&format!("&tag={}", encode(&tag)));
+            }
             match api
                 .json("GET", &path, None)
                 .and_then(|v| Ok(serde_json::from_value::<Vec<Hit>>(v)?))
@@ -347,6 +460,96 @@ pub fn perform(api: &Api, call: Call) -> Vec<Reply> {
                 Err(err) => vec![failed(err, None)],
             }
         }
+        Call::SetTags {
+            campaign_id,
+            page_id,
+            names,
+        } => {
+            #[derive(Deserialize)]
+            struct Tags {
+                tags: Vec<Tag>,
+            }
+            let body = json!({ "names": names });
+            match api
+                .json(
+                    "PUT",
+                    &format!("/api/wiki/pages/{page_id}/tags"),
+                    Some(&body),
+                )
+                .and_then(|v| Ok(serde_json::from_value::<Tags>(v)?))
+            {
+                Ok(t) => {
+                    let mut out = vec![Reply::Tagged {
+                        page_id,
+                        tags: t.tags,
+                    }];
+                    out.extend(reload(&campaign_id, Ok(Value::Null)));
+                    out
+                }
+                Err(err) if status(&err) == Some(404) => vec![Reply::Missing { page_id }],
+                Err(err) => vec![failed(err, None)],
+            }
+        }
+        Call::RenameTag {
+            campaign_id,
+            tag_id,
+            name,
+            merge,
+        } => {
+            let body = json!({ "name": name, "merge": merge });
+            match api.json("PATCH", &format!("/api/wiki/tags/{tag_id}"), Some(&body)) {
+                Err(err) if status(&err) == Some(409) => vec![Reply::TagTaken { tag_id, name }],
+                done => reload(&campaign_id, done),
+            }
+        }
+        Call::DeleteTag {
+            campaign_id,
+            tag_id,
+        } => reload(
+            &campaign_id,
+            api.json("DELETE", &format!("/api/wiki/tags/{tag_id}"), None),
+        ),
+        Call::SaveTemplate {
+            campaign_id,
+            page_id,
+            name,
+        } => {
+            let body = json!({ "fromPageId": page_id, "name": name });
+            reload(
+                &campaign_id,
+                api.json(
+                    "POST",
+                    &format!("/api/campaigns/{campaign_id}/wiki/templates"),
+                    Some(&body),
+                ),
+            )
+        }
+        Call::RenameTemplate {
+            campaign_id,
+            template_id,
+            name,
+        } => {
+            let body = json!({ "name": name });
+            reload(
+                &campaign_id,
+                api.json(
+                    "PATCH",
+                    &format!("/api/wiki/templates/{template_id}"),
+                    Some(&body),
+                ),
+            )
+        }
+        Call::DeleteTemplate {
+            campaign_id,
+            template_id,
+        } => reload(
+            &campaign_id,
+            api.json(
+                "DELETE",
+                &format!("/api/wiki/templates/{template_id}"),
+                None,
+            ),
+        ),
     }
 }
 

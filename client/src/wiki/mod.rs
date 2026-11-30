@@ -6,3 +6,4 @@ pub mod inline;
 pub mod net;
 pub mod preview;
 pub mod state;
+pub mod templates;
