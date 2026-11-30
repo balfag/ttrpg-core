@@ -27,8 +27,9 @@ const RULER_EVERY: Duration = Duration::from_millis(60);
 const PING_FOR: Duration = Duration::from_millis(1600);
 /// Someone's ruler that has not moved for this long is gone.
 const RULER_STALE: Duration = Duration::from_secs(10);
-/// Points of a freehand line at most, as the server takes them.
-const MAX_STROKE: usize = 2000;
+/// Points of a freehand line at most: whole pixels keep it well under the
+/// server's 16 KiB of drawing data.
+const MAX_STROKE: usize = 800;
 /// Text size of a note on the map, in scene pixels.
 const TEXT_SIZE: f32 = 28.0;
 /// The longest side of the fog picture, in pixels.
@@ -253,9 +254,14 @@ fn erasable(d: &Drawing, me: Option<&String>, gm: bool) -> bool {
 }
 
 /// The topmost drawing under a point; `slop` is the reach in scene pixels.
-pub fn drawing_at(scene: &Scene, p: Pos2, slop: f32) -> Option<&Drawing> {
+pub fn drawing_at(
+    scene: &Scene,
+    p: Pos2,
+    slop: f32,
+    allow: impl Fn(&Drawing) -> bool,
+) -> Option<&Drawing> {
     let num = |d: &Value, k: &str| d.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-    scene.drawings.iter().rev().find(|d| match d.kind.as_str() {
+    let hit = |d: &&Drawing| match d.kind.as_str() {
         "freehand" => points(&d.data)
             .windows(2)
             .any(|w| segment_distance(p, w[0], w[1]) <= slop),
@@ -284,7 +290,8 @@ pub fn drawing_at(scene: &Scene, p: Pos2, slop: f32) -> Option<&Drawing> {
         }
         "template" => template_outline(&scene.grid, &d.data).is_some_and(|o| o.contains(p)),
         _ => false,
-    })
+    };
+    scene.drawings.iter().rev().filter(|d| allow(d)).find(hit)
 }
 
 fn points(data: &Value) -> Vec<Pos2> {
@@ -399,14 +406,19 @@ pub fn input(
             }
             Tool::Draw if erasing => {
                 let slop = 8.0 / camera.zoom;
-                if let Some(d) =
-                    drawing_at(scene, at, slop).filter(|d| erasable(d, state.me.as_ref(), gm))
+                if let Some(d) = drawing_at(scene, at, slop, |d| erasable(d, state.me.as_ref(), gm))
                 {
                     let id = d.id.clone();
                     state.live.delete_drawing(&id);
                 }
             }
-            Tool::Draw if drawing_text => tools.text = Some((at, String::new())),
+            Tool::Draw if drawing_text => {
+                // A note being typed goes onto the map before the next one starts.
+                if let Some((was, text)) = tools.text.take() {
+                    place_text(state, scene, tools.color(), was, &text);
+                }
+                tools.text = Some((at, String::new()));
+            }
             _ => {}
         }
     }
@@ -427,7 +439,11 @@ fn finish(
         Tool::Ruler => state.live.clear_ruler(&scene.id),
         Tool::Draw => match tools.draw {
             DrawKind::Freehand if tools.stroke.len() >= 2 => {
-                let pts: Vec<[f32; 2]> = tools.stroke.iter().map(|p| [p.x, p.y]).collect();
+                let pts: Vec<[i32; 2]> = tools
+                    .stroke
+                    .iter()
+                    .map(|p| [p.x.round() as i32, p.y.round() as i32])
+                    .collect();
                 state
                     .live
                     .create_drawing(&scene.id, "freehand", json!({ "points": pts }), color);
@@ -843,21 +859,27 @@ pub fn text_entry(
         });
     match done {
         Some(true) => {
-            let t = text.trim().to_owned();
-            if !t.is_empty() {
-                let color = tools.color();
-                state.live.create_drawing(
-                    &scene.id,
-                    "text",
-                    json!({ "x": at.x, "y": at.y, "text": t, "size": TEXT_SIZE }),
-                    color,
-                );
-            }
+            let text = text.clone();
+            place_text(state, scene, tools.color(), at, &text);
             tools.text = None;
         }
         Some(false) => tools.text = None,
         None => {}
     }
+}
+
+/// Puts a typed note on the map, unless it is empty.
+fn place_text(state: &mut LiveState, scene: &Scene, color: &str, at: Pos2, text: &str) {
+    let t = text.trim();
+    if t.is_empty() {
+        return;
+    }
+    state.live.create_drawing(
+        &scene.id,
+        "text",
+        json!({ "x": at.x.round(), "y": at.y.round(), "text": t, "size": TEXT_SIZE }),
+        color,
+    );
 }
 
 /// The options of the current tool, in a bar above the tool bar.
@@ -979,6 +1001,8 @@ pub fn options(
                                         w,
                                         h,
                                     };
+                                    // One step instead of piling reveals up to the server's limit.
+                                    state.live.reset_fog(&id);
                                     state.live.fog_shape(&id, true, &all);
                                 }
                                 if widgets::bar_toggle(ui, tr(lang, Key::FogHideAll), false)
@@ -1095,6 +1119,13 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_stroke_fits_the_servers_limit() {
+        let pts = vec![[-100_000i32, -100_000i32]; MAX_STROKE];
+        let data = json!({ "points": pts }).to_string();
+        assert!(data.len() < 16 * 1024, "{} bytes", data.len());
+    }
+
+    #[test]
     fn erasing_finds_the_drawing_under_the_pointer() {
         let scene: Scene = serde_json::from_value(json!({
             "id": "s", "name": "s", "width": 400, "height": 400,
@@ -1108,14 +1139,14 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            drawing_at(&scene, pos2(50.0, 3.0), 5.0).map(|d| d.id.as_str()),
+            drawing_at(&scene, pos2(50.0, 3.0), 5.0, |_| true).map(|d| d.id.as_str()),
             Some("d1")
         );
         assert_eq!(
-            drawing_at(&scene, pos2(250.0, 200.0), 5.0).map(|d| d.id.as_str()),
+            drawing_at(&scene, pos2(250.0, 200.0), 5.0, |_| true).map(|d| d.id.as_str()),
             Some("d2")
         );
-        assert!(drawing_at(&scene, pos2(350.0, 50.0), 5.0).is_none());
+        assert!(drawing_at(&scene, pos2(350.0, 50.0), 5.0, |_| true).is_none());
         let me = "p1".to_owned();
         assert!(erasable(&scene.drawings[0], Some(&me), false));
         assert!(!erasable(&scene.drawings[1], Some(&me), false), "the GM's");
