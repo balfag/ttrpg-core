@@ -961,7 +961,11 @@ mod tests {
                 )),
             )],
         );
-        gm.show_handout(&draft.title, &draft.content().unwrap(), &[my_id.clone()]);
+        gm.show_handout(
+            &draft.title,
+            &draft.content().unwrap(),
+            std::slice::from_ref(&my_id),
+        );
         let LiveEvent::Chat(m) = wait_live(
             &me,
             "GM's handout at the player",
