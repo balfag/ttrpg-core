@@ -15,7 +15,9 @@ use crate::map::{Grid, Scene, Token};
 use crate::theme::color;
 use crate::ui::canvas::Camera;
 use crate::ui::play::{Link, LiveState};
+use crate::ui::screens::Tool;
 use crate::ui::sheet::caption;
+use crate::ui::tools::{self, parse_hex};
 use crate::ui::widgets;
 
 /// How often a drag in progress is shown to the others (≤ 20 per second).
@@ -29,6 +31,8 @@ const SIZES: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
 #[derive(Debug, Default)]
 pub struct MapView {
     pub camera: Camera,
+    /// The ruler, pings, drawings, templates and fog.
+    pub tools: crate::ui::tools::ToolState,
     /// The scene the camera was last fitted to.
     fitted: Option<String>,
     /// The token the GM works with in the token panel.
@@ -97,6 +101,7 @@ struct Drag {
 
 /// Draws the map of a live game into `rect`. `free` is the part no side
 /// panel covers; the camera fits the scene into it.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     lang: Lang,
@@ -105,6 +110,7 @@ pub fn show(
     rect: Rect,
     free: Rect,
     gm: bool,
+    tool: Tool,
 ) {
     finish_uploads(lang, state);
     if gm {
@@ -125,7 +131,7 @@ pub fn show(
         if state.link == Link::Online {
             widgets::empty_state(ui, free, tr(lang, key));
         }
-        camera_input(ui, view, &response, rect);
+        camera_input(ui, view, &response, rect, true);
         if gm {
             scene_panel(ui, lang, view, state, free);
         }
@@ -142,14 +148,61 @@ pub fn show(
         view.selected = None;
         view.drag = None;
         view.landed = None;
+        view.tools.reset();
+    }
+    // A GM's ping with focus moves the players' cameras.
+    if let Some(at) = state.map.focus.take()
+        && !gm
+    {
+        view.camera.origin = at - (free.center() - rect.min) / view.camera.zoom;
     }
 
     // Tokens first: a press on a token starts its drag, not a pan.
-    tokens_input(ui, view, state, &response, rect, &scene, gm);
-    camera_input(ui, view, &response, rect);
+    let select = tool == Tool::Select;
+    if select {
+        tokens_input(ui, view, state, &response, rect, &scene, gm);
+    } else {
+        view.drag = None;
+        tools::input(
+            ui,
+            &mut view.tools,
+            state,
+            &response,
+            view.camera,
+            rect,
+            &scene,
+            tool,
+            gm,
+        );
+    }
+    camera_input(ui, view, &response, rect, select);
     view.centre = view.camera.to_world(rect, free.center());
     draw_scene(ui, &painter, view, state, rect, &scene);
+    tools::draw_drawings(&painter, view.camera, rect, &scene);
+    let rev = state.map.fog_rev;
+    tools::draw_fog(
+        ui,
+        &painter,
+        &mut view.tools,
+        view.camera,
+        rect,
+        &scene,
+        rev,
+        gm,
+    );
     draw_tokens(ui, &painter, view, state, (rect, free), &scene, gm);
+    tools::draw_overlay(
+        ui,
+        &painter,
+        lang,
+        &view.tools,
+        state,
+        view.camera,
+        rect,
+        &scene,
+        tool,
+    );
+    tools::text_entry(ui, lang, &mut view.tools, state, view.camera, rect, &scene);
 
     if gm {
         let below = scene_panel(ui, lang, view, state, free);
@@ -173,8 +226,9 @@ fn fit(camera: &mut Camera, rect: Rect, free: Rect, scene: &Scene) {
 
 /// Pan with the middle or right button (or the left one on empty space) and
 /// zoom with the wheel.
-fn camera_input(ui: &Ui, view: &mut MapView, response: &egui::Response, rect: Rect) {
-    let left_pan = response.dragged_by(egui::PointerButton::Primary) && view.drag.is_none();
+/// `left` lets the left button pan too, as the Select tool does on empty space.
+fn camera_input(ui: &Ui, view: &mut MapView, response: &egui::Response, rect: Rect, left: bool) {
+    let left_pan = left && response.dragged_by(egui::PointerButton::Primary) && view.drag.is_none();
     if response.dragged_by(egui::PointerButton::Middle)
         || response.dragged_by(egui::PointerButton::Secondary)
         || left_pan
@@ -379,15 +433,6 @@ fn draw_scene(
 fn grid_color(hex: &str) -> Color32 {
     let c = parse_hex(hex).unwrap_or(Color32::from_gray(200));
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 90)
-}
-
-fn parse_hex(hex: &str) -> Option<Color32> {
-    let h = hex.strip_prefix('#')?;
-    if h.len() != 6 {
-        return None;
-    }
-    let n = u32::from_str_radix(h, 16).ok()?;
-    Some(Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
 }
 
 fn draw_tokens(
@@ -904,6 +949,8 @@ mod tests {
             grid: token_grid(),
             background: None,
             tokens: Vec::new(),
+            fog: Default::default(),
+            drawings: Vec::new(),
         }
     }
 

@@ -267,6 +267,56 @@ impl Live {
         self.notify("token.drag", json!({ "tokenId": token_id, "x": x, "y": y }));
     }
 
+    /// The GM: turns the fog of a scene on or off.
+    pub fn set_fog(&mut self, scene_id: &str, enabled: bool) {
+        self.command(
+            "fog.set",
+            json!({ "sceneId": scene_id, "enabled": enabled }),
+        );
+    }
+
+    /// The GM: reveals (`fog.reveal`) or hides again (`fog.hide`) a figure.
+    pub fn fog_shape(&mut self, scene_id: &str, reveal: bool, shape: &crate::map::Shape) {
+        let t = if reveal { "fog.reveal" } else { "fog.hide" };
+        self.command(t, json!({ "sceneId": scene_id, "shape": shape }));
+    }
+
+    /// The GM: hides the whole scene again.
+    pub fn reset_fog(&mut self, scene_id: &str) {
+        self.command("fog.reset", json!({ "sceneId": scene_id }));
+    }
+
+    pub fn create_drawing(&mut self, scene_id: &str, kind: &str, data: Value, color: &str) {
+        self.command(
+            "drawing.create",
+            json!({ "sceneId": scene_id, "kind": kind, "data": data, "color": color }),
+        );
+    }
+
+    pub fn delete_drawing(&mut self, drawing_id: &str) {
+        self.command("drawing.delete", json!({ "drawingId": drawing_id }));
+    }
+
+    /// Points at the map; the GM's `focus` moves the players' cameras there.
+    pub fn ping(&mut self, scene_id: &str, x: f32, y: f32, focus: bool) {
+        self.command(
+            "ping.place",
+            json!({ "sceneId": scene_id, "x": x, "y": y, "focus": focus }),
+        );
+    }
+
+    /// Shows this client's ruler to the others; nothing is stored.
+    pub fn ruler(&self, scene_id: &str, points: &[[f32; 2]]) {
+        self.notify(
+            "ruler.update",
+            json!({ "sceneId": scene_id, "points": points }),
+        );
+    }
+
+    pub fn clear_ruler(&self, scene_id: &str) {
+        self.notify("ruler.clear", json!({ "sceneId": scene_id }));
+    }
+
     /// Sends a chat line; `/r <formula>` rolls dice for everyone instead.
     pub fn say(&mut self, line: &str) {
         let line = line.trim();
