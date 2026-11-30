@@ -348,6 +348,55 @@ func TestTokenImage(t *testing.T) {
 	}
 }
 
+func TestTokenCharacter(t *testing.T) {
+	e := newEnv(t)
+	scene := e.create("Tavern")
+	ctx := context.Background()
+	for _, c := range [][2]string{{"ch-1", e.camp}, {"ch-foreign", e.other}} {
+		if _, err := e.db.Exec(`INSERT INTO character (id, campaign_id, system_id, name, field_values, created_at, updated_at)
+			VALUES (?, ?, 'example', 'Ия', '{}', 1, 1)`, c[0], c[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tok := e.token(scene.SceneID, protocol.TokenFields{CharacterID: json.RawMessage(`"ch-1"`)})
+	if tok.CharacterID == nil || *tok.CharacterID != "ch-1" {
+		t.Fatalf("characterId = %v", tok.CharacterID)
+	}
+	got, _, err := loadToken(ctx, e.db, e.camp, tok.ID)
+	if err != nil || got.CharacterID == nil || *got.CharacterID != "ch-1" {
+		t.Fatalf("stored characterId = %v, %v", got.CharacterID, err)
+	}
+	for raw, want := range map[string]error{
+		`"ch-foreign"`: ErrNotFound, // a character of another campaign
+		`"nope"`:       ErrNotFound,
+		`""`:           ErrInvalid,
+		`5`:            ErrInvalid,
+	} {
+		_, err := e.svc.UpdateToken(ctx, e.camp, protocol.TokenUpdate{
+			TokenID: tok.ID, TokenFields: protocol.TokenFields{CharacterID: json.RawMessage(raw)},
+		})
+		if !errors.Is(err, want) {
+			t.Errorf("character %s: err = %v, want %v", raw, err, want)
+		}
+	}
+
+	// Deleting the character unlinks the token.
+	if _, err := e.db.Exec(`DELETE FROM character WHERE id = 'ch-1'`); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err = loadToken(ctx, e.db, e.camp, tok.ID)
+	if err != nil || got.CharacterID != nil {
+		t.Fatalf("after delete: characterId = %v, %v", got.CharacterID, err)
+	}
+	res, err := e.svc.UpdateToken(ctx, e.camp, protocol.TokenUpdate{
+		TokenID: tok.ID, TokenFields: protocol.TokenFields{CharacterID: json.RawMessage(`null`)},
+	})
+	if err != nil || res.Token.CharacterID != nil {
+		t.Fatalf("null character: %v, %v", res.Token.CharacterID, err)
+	}
+}
+
 func TestTokensOfAnotherCampaignAreNotFound(t *testing.T) {
 	e := newEnv(t)
 	scene := e.create("Tavern")

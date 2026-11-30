@@ -92,7 +92,7 @@ mod tests {
         let (engine, problems) = engine::check(package);
         assert_eq!(problems, vec![]);
         let results = engine.unwrap().run_tests();
-        assert_eq!(results.len(), 5);
+        assert_eq!(results.len(), 6);
         for r in &results {
             assert_eq!(r.error, None, "{}: {}", r.file, r.name);
         }

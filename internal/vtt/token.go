@@ -53,7 +53,7 @@ type tokenScene struct {
 func (sc tokenScene) state() sceneState { return sceneState{Active: sc.active, Fog: sc.fog} }
 
 const rowSelect = `SELECT t.id, t.scene_id, t.layer, t.x, t.y, t.w, t.h, t.rotation, t.z, t.name, t.name_visibility,
-	t.image_asset_id, t.hidden, t.locked, t.owners, t.bars, t.conditions FROM token t`
+	t.image_asset_id, t.hidden, t.locked, t.owners, t.bars, t.conditions, t.character_id FROM token t`
 
 // rowScanner is *sql.Row and *sql.Rows.
 type rowScanner interface{ Scan(dest ...any) error }
@@ -61,17 +61,20 @@ type rowScanner interface{ Scan(dest ...any) error }
 func scanToken(r rowScanner) (protocol.Token, error) {
 	var (
 		t                           protocol.Token
-		image                       sql.NullString
+		image, character            sql.NullString
 		hidden, locked              int
 		ownersRaw, barsRaw, condRaw string
 	)
 	if err := r.Scan(&t.ID, &t.SceneID, &t.Layer, &t.X, &t.Y, &t.W, &t.H, &t.Rotation, &t.Z, &t.Name,
-		&t.NameVisibility, &image, &hidden, &locked, &ownersRaw, &barsRaw, &condRaw); err != nil {
+		&t.NameVisibility, &image, &hidden, &locked, &ownersRaw, &barsRaw, &condRaw, &character); err != nil {
 		return protocol.Token{}, err
 	}
 	t.Hidden, t.Locked = hidden != 0, locked != 0
 	if image.Valid {
 		t.Image = &protocol.AssetRef{AssetID: image.String, URL: "/assets/" + image.String}
+	}
+	if character.Valid {
+		t.CharacterID = &character.String
 	}
 	t.Owners, t.Bars, t.Conditions = []string{}, []protocol.TokenBar{}, []string{}
 	for _, f := range []struct {
@@ -305,6 +308,9 @@ func applyFields(ctx context.Context, q queryer, campaignID string, sc tokenScen
 	if err := applyImage(ctx, q, campaignID, t, f.ImageAssetID); err != nil {
 		return err
 	}
+	if err := applyCharacter(ctx, q, campaignID, t, f.CharacterID); err != nil {
+		return err
+	}
 	if f.Hidden != nil {
 		t.Hidden = *f.Hidden
 	}
@@ -351,6 +357,39 @@ func applyImage(ctx context.Context, q queryer, campaignID string, t *protocol.T
 	}
 	t.Image = &protocol.AssetRef{AssetID: id, URL: "/assets/" + id}
 	return nil
+}
+
+// applyCharacter links the token to a character of the campaign, or unlinks
+// it on null.
+func applyCharacter(ctx context.Context, q queryer, campaignID string, t *protocol.Token, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if string(raw) == "null" {
+		t.CharacterID = nil
+		return nil
+	}
+	var id string
+	if err := json.Unmarshal(raw, &id); err != nil || id == "" {
+		return invalid("characterId must be a string or null")
+	}
+	var one int
+	err := q.QueryRowContext(ctx, `SELECT 1 FROM character WHERE id = ? AND campaign_id = ?`, id, campaignID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read token character: %w", err)
+	}
+	t.CharacterID = &id
+	return nil
+}
+
+func characterID(t protocol.Token) sql.NullString {
+	if t.CharacterID == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *t.CharacterID, Valid: true}
 }
 
 // encodeLists encodes owners, bars and conditions for the token table.
@@ -400,10 +439,10 @@ func (s *Service) CreateToken(ctx context.Context, campaignID string, in protoco
 		}
 		nowMs := s.now().UnixMilli()
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO token (id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, image_asset_id, hidden, locked, owners, bars, conditions, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO token (id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, image_asset_id, hidden, locked, owners, bars, conditions, character_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			t.ID, t.SceneID, t.Layer, t.X, t.Y, t.W, t.H, t.Rotation, t.Z, t.Name, t.NameVisibility, imageID(t),
-			t.Hidden, t.Locked, owners, bars, conditions, nowMs, nowMs); err != nil {
+			t.Hidden, t.Locked, owners, bars, conditions, characterID(t), nowMs, nowMs); err != nil {
 			return fmt.Errorf("insert token: %w", err)
 		}
 		res = TokenResult{Token: t, State: sc.state()}
@@ -419,9 +458,9 @@ func (s *Service) saveToken(ctx context.Context, tx *sql.Tx, t protocol.Token) e
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE token SET layer = ?, x = ?, y = ?, w = ?, h = ?, rotation = ?, z = ?, name = ?, name_visibility = ?,
-		 image_asset_id = ?, hidden = ?, locked = ?, owners = ?, bars = ?, conditions = ?, updated_at = ? WHERE id = ?`,
+		 image_asset_id = ?, hidden = ?, locked = ?, owners = ?, bars = ?, conditions = ?, character_id = ?, updated_at = ? WHERE id = ?`,
 		t.Layer, t.X, t.Y, t.W, t.H, t.Rotation, t.Z, t.Name, t.NameVisibility, imageID(t),
-		t.Hidden, t.Locked, owners, bars, conditions, s.now().UnixMilli(), t.ID); err != nil {
+		t.Hidden, t.Locked, owners, bars, conditions, characterID(t), s.now().UnixMilli(), t.ID); err != nil {
 		return fmt.Errorf("update token: %w", err)
 	}
 	return nil

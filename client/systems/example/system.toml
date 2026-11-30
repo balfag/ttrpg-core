@@ -7,6 +7,8 @@ version = "0.1.0"
 description = "Минимальная система: три характеристики, здоровье, проверки пулом d6 и атака d20."
 authors = ["TTRPG CORE"]
 license = "CC0-1.0"
+# Initiative: d20 + Agility (scripts/main.luau). Without this line the core rolls 1d20.
+initiative = "initiative"
 
 [[field]]
 id = "name"

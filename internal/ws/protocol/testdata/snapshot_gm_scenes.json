@@ -130,7 +130,8 @@
             ],
             "conditions": [
               "prone"
-            ]
+            ],
+            "characterId": null
           }
         ],
         "drawings": [

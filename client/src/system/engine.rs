@@ -22,6 +22,10 @@ const ACTION_TIME: Duration = Duration::from_secs(2);
 const TEST_TIME: Duration = Duration::from_secs(10);
 /// Most chat lines one action may write.
 const MAX_SAY: usize = 100;
+/// Initiative is a whole number in this range, as the server keeps it.
+pub const INITIATIVE_RANGE: std::ops::RangeInclusive<i32> = -99..=99;
+/// The core's initiative roll for systems that do not define their own.
+pub const CORE_INITIATIVE: &str = "1d20";
 
 /// Field values of one character, by field id.
 pub type Values = BTreeMap<String, Value>;
@@ -333,6 +337,62 @@ impl Engine {
         if !self.package.manifest.actions.iter().any(|a| a.id == id) {
             return Err(format!("no action {id:?} in {MANIFEST}"));
         }
+        let (mut outcome, ret) = self.call(id, inputs, dice, limit)?;
+        match ret {
+            LuaValue::Nil => {}
+            LuaValue::String(s) => outcome.say.push(s.to_string_lossy()),
+            other => {
+                return Err(format!(
+                    "action {id:?} returned {}; return nothing or text",
+                    other.type_name()
+                ));
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Rolls a character's initiative: the system's `initiative` function,
+    /// or the core's 1d20 if it has none. The number is rounded and kept in
+    /// [`INITIATIVE_RANGE`]; the outcome holds the rolls behind it.
+    pub fn initiative(
+        &self,
+        inputs: &Values,
+        dice: &mut dyn DiceSource,
+    ) -> Result<(i32, Outcome), String> {
+        self.initiative_inner(inputs, dice, ACTION_TIME)
+    }
+
+    fn initiative_inner(
+        &self,
+        inputs: &Values,
+        dice: &mut dyn DiceSource,
+        limit: Duration,
+    ) -> Result<(i32, Outcome), String> {
+        let Some(id) = self.package.manifest.initiative.clone() else {
+            return core_initiative(dice);
+        };
+        let (outcome, ret) = self.call(&id, inputs, dice, limit)?;
+        let n = match ret {
+            LuaValue::Integer(n) => n as f64,
+            LuaValue::Number(n) if n.is_finite() => n,
+            other => {
+                return Err(format!(
+                    "initiative {id:?} returned {}; return a number",
+                    other.type_name()
+                ));
+            }
+        };
+        Ok((initiative_value(n), outcome))
+    }
+
+    /// Calls function `id` of the script with a `ctx` for the character.
+    fn call(
+        &self,
+        id: &str,
+        inputs: &Values,
+        dice: &mut dyn DiceSource,
+        limit: Duration,
+    ) -> Result<(Outcome, LuaValue), String> {
         let function: Function = self
             .actions
             .as_ref()
@@ -412,18 +472,7 @@ impl Engine {
                 function.call::<LuaValue>(ctx)
             })
         })?;
-        let mut outcome = outcome.into_inner();
-        match ret {
-            LuaValue::Nil => {}
-            LuaValue::String(s) => outcome.say.push(s.to_string_lossy()),
-            other => {
-                return Err(format!(
-                    "action {id:?} returned {}; return nothing or text",
-                    other.type_name()
-                ));
-            }
-        }
-        Ok(outcome)
+        Ok((outcome.into_inner(), ret))
     }
 
     /// Runs every test in `tests/*.luau`.
@@ -482,6 +531,21 @@ impl Engine {
                     )?,
                 )?;
                 env.set(
+                    "initiative",
+                    scope.create_function(
+                        |lua, (values, rolls): (Option<Table>, Option<Vec<u32>>)| {
+                            let inputs = values_from_table(values)?;
+                            let mut source = dice::ScriptedDice::new(rolls.unwrap_or_default());
+                            let (value, outcome) = self
+                                .initiative_inner(&inputs, &mut source, TEST_TIME)
+                                .map_err(mlua::Error::runtime)?;
+                            let t = outcome_table(lua, &outcome)?;
+                            t.set("value", value)?;
+                            Ok(t)
+                        },
+                    )?,
+                )?;
+                env.set(
                     "expect_eq",
                     scope.create_function(
                         |_, (actual, expected, note): (LuaValue, LuaValue, Option<String>)| {
@@ -527,13 +591,14 @@ impl Engine {
             Ok(_) => Vec::new(),
             Err(p) => p,
         };
-        for action in &self.package.manifest.actions {
-            let defined = self
-                .actions
+        let defined = |id: &str| {
+            self.actions
                 .as_ref()
-                .and_then(|t| t.get::<Option<Function>>(action.id.as_str()).ok().flatten())
-                .is_some();
-            if !defined {
+                .and_then(|t| t.get::<Option<Function>>(id).ok().flatten())
+                .is_some()
+        };
+        for action in &self.package.manifest.actions {
+            if !defined(&action.id) {
                 out.push(Problem {
                     file: SCRIPT.into(),
                     message: format!(
@@ -542,6 +607,16 @@ impl Engine {
                     ),
                 });
             }
+        }
+        if let Some(id) = &self.package.manifest.initiative
+            && !defined(id)
+        {
+            out.push(Problem {
+                file: SCRIPT.into(),
+                message: format!(
+                    "initiative {id:?} is declared, but the returned table has no such function"
+                ),
+            });
         }
         out
     }
@@ -561,6 +636,23 @@ pub fn check(package: Package) -> (Option<Engine>, Vec<Problem>) {
             (None, problems)
         }
     }
+}
+
+/// The core's 1d20 initiative.
+pub fn core_initiative(dice: &mut dyn DiceSource) -> Result<(i32, Outcome), String> {
+    let roll = dice::roll(CORE_INITIATIVE, dice)?;
+    let value = initiative_value(roll.total as f64);
+    Ok((
+        value,
+        Outcome {
+            rolls: vec![roll],
+            ..Outcome::default()
+        },
+    ))
+}
+
+fn initiative_value(n: f64) -> i32 {
+    (n.round() as i32).clamp(*INITIATIVE_RANGE.start(), *INITIATIVE_RANGE.end())
 }
 
 fn join(problems: &[Problem]) -> String {
@@ -895,5 +987,49 @@ end)
             results[2].error.as_deref(),
             Some("one is not two: expected 2, got 1")
         );
+    }
+
+    #[test]
+    fn initiative_is_the_core_roll_unless_the_system_overrides_it() {
+        let e = engine(MANIFEST_TEXT, SCRIPT_TEXT, &[]).unwrap();
+        let (value, out) = e
+            .initiative(&Values::new(), &mut ScriptedDice::new([13]))
+            .unwrap();
+        assert_eq!(value, 13);
+        assert_eq!(out.rolls[0].expr, CORE_INITIATIVE);
+
+        let manifest = format!("initiative = \"init\"\n{MANIFEST_TEXT}");
+        let script = SCRIPT_TEXT.replace(
+            "return actions",
+            "function actions.init(ctx) return ctx.roll('1d20').total + ctx.sheet.str_mod + 0.4 end\nreturn actions",
+        );
+        let e = engine(&manifest, &script, &[]).unwrap();
+        assert!(e.runtime_problems().is_empty());
+        let inputs = Values::from([("str".to_owned(), Value::Number(18.0))]);
+        let (value, out) = e.initiative(&inputs, &mut ScriptedDice::new([10])).unwrap();
+        assert_eq!(value, 14, "rounded");
+        assert_eq!(out.rolls.len(), 1);
+
+        let huge = script.replace("+ 0.4", "+ 1000");
+        let e = engine(&manifest, &huge, &[]).unwrap();
+        let (value, _) = e
+            .initiative(&Values::new(), &mut ScriptedDice::new([1]))
+            .unwrap();
+        assert_eq!(value, 99, "kept in range");
+
+        let text = script.replace("ctx.roll('1d20').total + ctx.sheet.str_mod + 0.4", "'fast'");
+        let e = engine(&manifest, &text, &[]).unwrap();
+        let err = e
+            .initiative(&Values::new(), &mut ScriptedDice::new([]))
+            .unwrap_err();
+        assert!(err.contains("return a number"), "{err}");
+
+        let e = engine(&manifest, SCRIPT_TEXT, &[]).unwrap();
+        let msg = join(&e.runtime_problems());
+        assert!(msg.contains("initiative \"init\""), "{msg}");
+        let tests =
+            r#"test("init", function() expect_eq(initiative({ str = 10 }, { 5 }).value, 5) end)"#;
+        let e = engine(&manifest, &script, &[("tests/i.luau", tests)]).unwrap();
+        assert_eq!(e.run_tests()[0].error, None);
     }
 }

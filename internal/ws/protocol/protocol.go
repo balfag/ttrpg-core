@@ -325,13 +325,14 @@ type Token struct {
 	Image          *AssetRef  `json:"image"`          // null: none
 	Hidden         bool       `json:"hidden"`
 	Locked         bool       `json:"locked"`
-	Owners         []string   `json:"owners"`     // never null
-	Bars           []TokenBar `json:"bars"`       // never null
-	Conditions     []string   `json:"conditions"` // never null
+	Owners         []string   `json:"owners"`      // never null
+	Bars           []TokenBar `json:"bars"`        // never null
+	Conditions     []string   `json:"conditions"`  // never null
+	CharacterID    *string    `json:"characterId"` // the character the token stands for; null: none
 }
 
-// TokenFields are the settable fields; nil means "not given". ImageAssetID is
-// raw to tell absent from null (null removes the image). Decoding tells an
+// TokenFields are the settable fields; nil means "not given". ImageAssetID and
+// CharacterID are raw to tell absent from null (null removes the link). Decoding tells an
 // absent Owners, Bars or Conditions (nil) from an empty list (non-nil, clears).
 type TokenFields struct {
 	Layer          *string         `json:"layer,omitempty"`
@@ -349,6 +350,7 @@ type TokenFields struct {
 	Owners         []string        `json:"owners,omitempty"`
 	Bars           []TokenBar      `json:"bars,omitempty"`
 	Conditions     []string        `json:"conditions,omitempty"`
+	CharacterID    json.RawMessage `json:"characterId,omitempty"`
 }
 
 // tokenFieldsWire is TokenFields for encoding: the lists are pointers so an
@@ -369,13 +371,14 @@ type tokenFieldsWire struct {
 	Owners         *[]string       `json:"owners,omitempty"`
 	Bars           *[]TokenBar     `json:"bars,omitempty"`
 	Conditions     *[]string       `json:"conditions,omitempty"`
+	CharacterID    json.RawMessage `json:"characterId,omitempty"`
 }
 
 func (f TokenFields) wire() tokenFieldsWire {
 	w := tokenFieldsWire{
 		Layer: f.Layer, X: f.X, Y: f.Y, W: f.W, H: f.H, Rotation: f.Rotation, Z: f.Z,
 		Name: f.Name, NameVisibility: f.NameVisibility, ImageAssetID: f.ImageAssetID,
-		Hidden: f.Hidden, Locked: f.Locked,
+		Hidden: f.Hidden, Locked: f.Locked, CharacterID: f.CharacterID,
 	}
 	if f.Owners != nil {
 		w.Owners = &f.Owners
@@ -780,10 +783,13 @@ type CharacterRef struct {
 	ID string `json:"id"`
 }
 
-// CharacterAction is the data of character.action: run an action of the sheet.
+// CharacterAction is the data of character.action: run an action of the
+// sheet. With CombatantID it rolls the initiative of that combatant by the
+// game system instead; ActionID is then not needed.
 type CharacterAction struct {
-	ID       string `json:"id"`
-	ActionID string `json:"actionId"`
+	ID          string `json:"id"`
+	ActionID    string `json:"actionId"`
+	CombatantID string `json:"combatantId,omitempty"`
 }
 
 // CharacterActionAck says the request went to the GM's client.
@@ -811,12 +817,17 @@ type RulesSheet struct {
 	Sheet    json.RawMessage `json:"sheet"`
 }
 
-// RulesRun asks the GM's client to run an action for a player.
+// RulesRun asks the GM's client to run an action for a player. With
+// CombatantID it asks for the initiative of that combatant instead: the GM's
+// client checks the combatant's token stands for Character, sets the
+// initiative with combat.setInitiative and answers with rules.result, which
+// then goes to no chat.
 type RulesRun struct {
-	RequestID string    `json:"requestId"`
-	PlayerID  string    `json:"playerId"`
-	ActionID  string    `json:"actionId"`
-	Character Character `json:"character"`
+	RequestID   string    `json:"requestId"`
+	PlayerID    string    `json:"playerId"`
+	ActionID    string    `json:"actionId"`
+	CombatantID string    `json:"combatantId,omitempty"`
+	Character   Character `json:"character"`
 }
 
 // RulesResult is the data of rules.result: the outcome of a RulesRun.

@@ -47,6 +47,7 @@ pub enum TableAction {
     PlaceToken {
         name: String,
         owner: Option<String>,
+        character_id: String,
     },
 }
 
@@ -483,6 +484,7 @@ fn characters(
                 out = Some(TableAction::PlaceToken {
                     name: character.name.clone(),
                     owner: character.owner_player_id.clone(),
+                    character_id: character.id.clone(),
                 });
             }
         });
