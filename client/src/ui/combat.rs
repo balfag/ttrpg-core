@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, CornerRadius, FontId, Margin, Rect, RichText, S
 use crate::i18n::{Key, Lang, tr};
 use crate::map::{Combat, Combatant, Scene};
 use crate::system::engine::INITIATIVE_RANGE;
-use crate::theme::{color, size};
+use crate::theme::color;
 use crate::ui::play::{Link, LiveState};
 use crate::ui::sheet::caption;
 use crate::ui::widgets;
@@ -72,35 +72,25 @@ pub fn show(
     lang: Lang,
     view: &mut TrackerView,
     state: &mut LiveState,
-    free: Rect,
     scene: &Scene,
     gm: bool,
     selected: &mut Option<String>,
 ) {
-    let combat = state.map.combat().cloned();
-    if combat.is_none() && !gm {
-        return;
-    }
-    let width = crate::ui::map::PANEL_WIDTH;
-    let top_left = egui::pos2(
-        free.right() - size::GUTTER - width,
-        free.top() + size::GUTTER,
-    );
-    crate::ui::map::floating(ui, "combat_tracker", top_left, |ui| {
-        let Some(combat) = combat else {
-            ui.label(caption(tr(lang, Key::CombatTitle)));
-            ui.add_space(6.0);
-            let online = state.link == Link::Online;
-            if ui
-                .add_enabled(online, widgets::primary_button(tr(lang, Key::CombatStart)))
-                .clicked()
-            {
-                state.live.start_combat(&scene.id);
-            }
+    let Some(combat) = state.map.combat().cloned() else {
+        if !gm {
+            crate::ui::workspace::hint(ui, tr(lang, Key::CombatNone));
             return;
-        };
-        tracker(ui, lang, view, state, scene, &combat, gm, selected);
-    });
+        }
+        let online = state.link == Link::Online;
+        if ui
+            .add_enabled(online, widgets::primary_button(tr(lang, Key::CombatStart)))
+            .clicked()
+        {
+            state.live.start_combat(&scene.id);
+        }
+        return;
+    };
+    tracker(ui, lang, view, state, scene, &combat, gm, selected);
 }
 
 #[allow(clippy::too_many_arguments)]

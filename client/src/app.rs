@@ -16,13 +16,15 @@ use crate::paths::DataDirs;
 use crate::remote::{JoinError, Joined};
 use crate::settings::Settings;
 use crate::theme::{self, color, size};
+use crate::ui::panels::{GmPanels, PlayerPanels};
 use crate::ui::play::{self, HostAction, HostView, JoinAction, JoinDialog, LiveState};
 use crate::ui::screens::{
     self, CampaignSummary, CampaignsAction, CampaignsState, DialogAction, GameView,
     NewCampaignDialog,
 };
 use crate::ui::systems::SystemsView;
-use crate::ui::table::{self, Table, TableAction};
+use crate::ui::table::{Table, TableAction};
+use crate::ui::workspace::Workspace;
 use crate::ui::{chrome, systems, widgets};
 
 /// Screen shown in the main panel.
@@ -124,6 +126,9 @@ pub struct App {
     /// A game the user joined as a player.
     play: Option<LiveState>,
     play_view: GameView,
+    /// The panels of the GM's table and of a player's, as each laid them out.
+    gm_space: Workspace,
+    play_space: Workspace,
     join: Option<JoinDialog>,
     joining: Option<std::sync::mpsc::Receiver<Result<Joined, JoinError>>>,
     ctx: egui::Context,
@@ -177,6 +182,12 @@ impl App {
             rules_hosted: None,
             play,
             play_view: GameView::default(),
+            // The preview never writes the layout.
+            gm_space: Workspace::load(true, (!preview).then(|| dirs.client.join("layout-gm.json"))),
+            play_space: Workspace::load(
+                false,
+                (!preview).then(|| dirs.client.join("layout-player.json")),
+            ),
             join: None,
             joining: None,
             ctx: cc.egui_ctx.clone(),
@@ -444,22 +455,33 @@ impl App {
                     }
                     Screen::Game if in_game => {
                         self.systems.refresh();
-                        let free = Rect::from_min_max(
-                            rect.min,
-                            pos2(
-                                rect.right() - table::PANEL_WIDTH - size::GUTTER,
-                                rect.bottom(),
-                            ),
-                        );
                         let here = self.gm_campaign.is_some()
                             && self.gm_campaign.as_ref()
                                 == self.table.as_ref().map(|t| &t.campaign_id);
                         let live = self.gm_live.as_mut().filter(|_| here);
-                        screens::game(ui, lang, &mut self.game, rect, free, live, true);
-                        let live = self.gm_live.as_mut().filter(|_| here);
-                        let out = self.table.as_mut().map(|t| {
-                            table::show(ui, lang, t, &self.systems, rect, &mut self.host, live)
-                        });
+                        let out = match self.table.as_mut() {
+                            Some(table) => {
+                                if let Some(wait) = table.roster.save_wait() {
+                                    ui.ctx().request_repaint_after(wait);
+                                }
+                                let mut panels = GmPanels {
+                                    lang,
+                                    place: self.open_campaign.as_ref().map(|c| c.name.clone()),
+                                    game: &mut self.game,
+                                    table,
+                                    systems: &self.systems,
+                                    host: &mut self.host,
+                                    live,
+                                    out: Default::default(),
+                                };
+                                self.gm_space.show(ui, lang, &mut panels);
+                                Some(panels.out)
+                            }
+                            None => {
+                                screens::game(ui, lang, &mut self.game, rect, rect, live, true);
+                                None
+                            }
+                        };
                         if let Some(out) = out {
                             if let Some(action) = out.table {
                                 self.table_action(action);
@@ -470,24 +492,14 @@ impl App {
                         }
                     }
                     Screen::Play if in_game => {
-                        let free = Rect::from_min_max(
-                            rect.min,
-                            pos2(
-                                rect.right() - table::PANEL_WIDTH - size::GUTTER,
-                                rect.bottom(),
-                            ),
-                        );
-                        screens::game(
-                            ui,
-                            lang,
-                            &mut self.play_view,
-                            rect,
-                            free,
-                            self.play.as_mut(),
-                            false,
-                        );
                         if let Some(state) = &mut self.play {
-                            play::player_panel(ui, lang, state, rect);
+                            play::keep_ticking(ui.ctx(), state);
+                            let mut panels = PlayerPanels {
+                                lang,
+                                view: &mut self.play_view,
+                                state,
+                            };
+                            self.play_space.show(ui, lang, &mut panels);
                         }
                     }
                     Screen::Game | Screen::Play => self.screen = Screen::Campaigns,

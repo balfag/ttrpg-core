@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, CornerRadius, Frame, Margin, Rect, RichText, Stroke, Ui, vec2};
+use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 
 use crate::api::{Character, ChatMessage};
 use crate::backend::Hosting;
@@ -15,7 +15,7 @@ use crate::map::{Map, MapEvent};
 use crate::remote::{JoinError, MAX_DISPLAY_NAME};
 use crate::system::dice::DiceSource;
 use crate::system::engine::Engine;
-use crate::theme::{color, family, size};
+use crate::theme::{color, family};
 use crate::ui::sheet::{self, caption};
 use crate::ui::table::Roster;
 use crate::ui::{table, widgets};
@@ -521,7 +521,7 @@ pub fn host_card(
                 .small()
                 .color(color::TEXT_MUTED),
         );
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let copied = view
                 .copied_at
                 .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2));
@@ -706,53 +706,18 @@ pub fn join_dialog(ctx: &egui::Context, lang: Lang, dialog: &mut JoinDialog) -> 
     action
 }
 
-/// The player's table: the canvas with a panel of players and the chat.
-pub fn player_panel(ui: &mut Ui, lang: Lang, state: &mut LiveState, area: Rect) {
+/// Keeps a player's table repainting while saves or rules answers are due.
+pub fn keep_ticking(ctx: &egui::Context, state: &LiveState) {
     if let Some(wait) = state.roster.save_wait() {
-        ui.ctx().request_repaint_after(wait);
+        ctx.request_repaint_after(wait);
     }
     if state.acting.is_some() {
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
-    let rect = Rect::from_min_max(
-        egui::pos2(
-            area.right() - size::GUTTER - table::PANEL_WIDTH,
-            area.top() + size::GUTTER,
-        ),
-        egui::pos2(area.right() - size::GUTTER, area.bottom() - size::GUTTER),
-    );
-    let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    Frame::NONE
-        .fill(color::BG)
-        .stroke(Stroke::new(1.0, color::BORDER))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
-        .show(&mut panel, |ui| {
-            ui.set_min_size(ui.available_size());
-            let inner = ui.max_rect();
-            let chat_rect = Rect::from_min_max(
-                egui::pos2(inner.left(), inner.bottom() - table::CHAT_HEIGHT),
-                inner.max,
-            );
-            let top_rect =
-                Rect::from_min_max(inner.min, egui::pos2(inner.right(), chat_rect.top() - 12.0));
-            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(top_rect));
-            top.set_clip_rect(top_rect.intersect(ui.clip_rect()));
-            header(&mut top, lang, state);
-            top.add_space(10.0);
-            my_characters(&mut top, lang, state);
-
-            let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
-            let names = state.names();
-            let online = state.link == Link::Online;
-            let input = online.then_some(&mut state.input);
-            if table::chat(&mut chat_ui, lang, &state.chat, &names, input) {
-                state.send_input();
-            }
-        });
 }
 
-fn header(ui: &mut Ui, lang: Lang, state: &LiveState) {
+/// The campaign, the link and the players.
+pub fn header(ui: &mut Ui, lang: Lang, state: &LiveState) {
     if let Some(name) = &state.campaign_name {
         ui.label(
             RichText::new(name)
@@ -776,7 +741,7 @@ fn header(ui: &mut Ui, lang: Lang, state: &LiveState) {
 
 /// The player's characters: chips, a field for a new one and the sheet of
 /// the selected one, drawn from the GM's manifest.
-fn my_characters(ui: &mut Ui, lang: Lang, state: &mut LiveState) {
+pub fn my_characters(ui: &mut Ui, lang: Lang, state: &mut LiveState) {
     let online = state.link == Link::Online;
     ui.label(caption(tr(lang, Key::PlayCharacters)));
     let mut select = None;
