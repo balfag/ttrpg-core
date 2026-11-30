@@ -208,7 +208,6 @@ pub struct Fog {
 
 impl Fog {
     /// Whether a point is covered: the last step containing it decides.
-    #[cfg(test)]
     pub fn hides(&self, p: Pos2) -> bool {
         self.enabled
             && self

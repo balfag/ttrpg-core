@@ -859,9 +859,11 @@ fn tokens_input(
             since: Instant::now(),
         });
     }
-    // In play a door under the pointer can be opened.
+    // In play a door under the pointer can be opened; not under the fog
+    // for a player, who must not find the doors there.
     let door = world
         .filter(|w| !building && response.hovered() && token_at(view, state, scene, *w).is_none())
+        .filter(|w| gm || !scene.fog.hides(*w))
         .and_then(|w| crate::ui::walls::wall_at(scene, w, slop, true))
         .cloned();
     if door.is_some() && view.drag.is_none() {
