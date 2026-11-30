@@ -888,6 +888,40 @@ fn token_panel(
                 .live
                 .update_token(&token.id, serde_json::json!({ "locked": locked }));
         }
+        // The character the token stands for: its initiative uses its fields.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr(lang, Key::MapCharacter)).color(color::TEXT_MUTED));
+            let characters = &state.roster.characters;
+            let current = token
+                .character_id
+                .as_ref()
+                .and_then(|id| characters.iter().find(|c| &c.id == id));
+            let none = tr(lang, Key::MapNoCharacter);
+            let mut chosen = None;
+            ui.add_enabled_ui(online, |ui| {
+                egui::ComboBox::from_id_salt(("token_character", &token.id))
+                    .width(ui.available_width())
+                    .selected_text(current.map_or(none, |c| c.name.as_str()))
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(current.is_none(), none).clicked() {
+                            chosen = Some(None);
+                        }
+                        for c in characters {
+                            let on = current.is_some_and(|x| x.id == c.id);
+                            if ui.selectable_label(on, &c.name).clicked() {
+                                chosen = Some(Some(c.id.clone()));
+                            }
+                        }
+                    });
+            });
+            if let Some(id) = chosen
+                && id != token.character_id
+            {
+                state
+                    .live
+                    .update_token(&token.id, serde_json::json!({ "characterId": id }));
+            }
+        });
         ui.add(
             egui::Label::new(
                 RichText::new(tr(lang, Key::MapDropToken))

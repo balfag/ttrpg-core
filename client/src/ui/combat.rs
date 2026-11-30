@@ -19,8 +19,9 @@ const ROW_HEIGHT: f32 = 26.0;
 pub struct TrackerView {
     /// The combatant whose controls are open.
     picked: Option<String>,
-    /// The initiative typed for `picked`: combatant id and text.
-    value: Option<(String, String)>,
+    /// The initiative typed for `picked`: combatant id, the stored value the
+    /// text started from, and the text.
+    value: Option<(String, Option<i32>, String)>,
     confirm_end: bool,
 }
 
@@ -45,8 +46,9 @@ pub fn parse_value(text: &str) -> Option<Option<i32>> {
 
 /// Asks for a combatant's initiative. The GM's client rolls it itself (the
 /// app does it with the game system, see `play::roll_initiative`); a player
-/// asks the GM's rules for a token that stands for a character, and the
-/// server's 1d20 otherwise.
+/// asks the GM's rules for a token that stands for one of their characters
+/// (if the rules are not up, the player is told so), and the server's 1d20
+/// otherwise.
 pub fn roll(state: &mut LiveState, scene: &Scene, c: &Combatant, gm: bool) {
     if gm {
         state.initiative_rolls.push(c.id.clone());
@@ -55,7 +57,7 @@ pub fn roll(state: &mut LiveState, scene: &Scene, c: &Combatant, gm: bool) {
     let character = scene
         .token(&c.token_id)
         .and_then(|t| t.character_id.clone())
-        .filter(|_| state.sheet.is_some());
+        .filter(|id| state.roster.characters.iter().any(|x| &x.id == id));
     match character {
         Some(id) => state.live.roll_initiative_by_rules(&id, &c.id),
         None => state.live.roll_initiative(std::slice::from_ref(&c.id)),
@@ -205,10 +207,7 @@ fn tracker(
                 view.picked = None;
             } else {
                 view.picked = Some(c.id.clone());
-                view.value = Some((
-                    c.id.clone(),
-                    c.initiative.map(|n| n.to_string()).unwrap_or_default(),
-                ));
+                view.value = None;
                 if gm {
                     *selected = Some(c.token_id.clone());
                 }
@@ -267,30 +266,29 @@ fn picked_controls(
     online: bool,
 ) {
     ui.horizontal(|ui| {
+        let shown = |n: Option<i32>| n.map(|n| n.to_string()).unwrap_or_default();
+        let id = ui.make_persistent_id(("combat_value", &c.id));
+        let typing = ui.memory(|m| m.has_focus(id));
         let entry = view
             .value
-            .get_or_insert_with(|| (c.id.clone(), String::new()));
-        if entry.0 != c.id {
-            *entry = (
-                c.id.clone(),
-                c.initiative.map(|n| n.to_string()).unwrap_or_default(),
-            );
+            .get_or_insert_with(|| (c.id.clone(), c.initiative, shown(c.initiative)));
+        // Another combatant, or the stored value changed (a roll, someone
+        // else's edit) while the field is not in use: show the stored one.
+        if entry.0 != c.id || (entry.1 != c.initiative && !typing) {
+            *entry = (c.id.clone(), c.initiative, shown(c.initiative));
         }
         let field = ui.add_enabled(
             online,
-            egui::TextEdit::singleline(&mut entry.1)
+            egui::TextEdit::singleline(&mut entry.2)
+                .id(id)
                 .hint_text("—")
                 .desired_width(44.0)
                 .margin(Margin::symmetric(6, 4)),
         );
-        let parsed = parse_value(&entry.1);
         if field.lost_focus() {
-            match parsed {
+            match parse_value(&entry.2) {
                 Some(v) if v != c.initiative => state.live.set_initiative(&c.id, v),
-                Some(_) => {}
-                None => {
-                    entry.1 = c.initiative.map(|n| n.to_string()).unwrap_or_default();
-                }
+                _ => entry.2 = shown(c.initiative),
             }
         }
         if ui
@@ -298,7 +296,6 @@ fn picked_controls(
             .on_hover_text(tr(lang, Key::CombatRollHint))
             .clicked()
         {
-            view.value = None;
             roll(state, scene, c, gm);
         }
         if gm {

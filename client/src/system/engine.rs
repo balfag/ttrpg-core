@@ -375,6 +375,11 @@ impl Engine {
         let n = match ret {
             LuaValue::Integer(n) => n as f64,
             LuaValue::Number(n) if n.is_finite() => n,
+            LuaValue::Number(_) => {
+                return Err(format!(
+                    "initiative {id:?} returned a number that is not finite"
+                ));
+            }
             other => {
                 return Err(format!(
                     "initiative {id:?} returned {}; return a number",
