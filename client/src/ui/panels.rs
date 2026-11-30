@@ -9,7 +9,8 @@ use crate::ui::screens::{self, GameView};
 use crate::ui::systems::SystemsView;
 use crate::ui::table::{self, PanelOut, Table};
 use crate::ui::workspace::{Panel, Panels, hint};
-use crate::ui::{map, play};
+use crate::ui::{map, play, wiki};
+use crate::wiki::state::Wiki;
 
 /// The GM's table: the campaign's characters and chat, and its live game if
 /// one is up.
@@ -21,6 +22,9 @@ pub struct GmPanels<'a> {
     pub systems: &'a SystemsView,
     pub host: &'a mut HostView,
     pub live: Option<&'a mut LiveState>,
+    pub wiki: Option<&'a mut Wiki>,
+    /// The wiki pages open in tabs.
+    pub pages: Vec<String>,
     /// What the panels asked for this frame.
     pub out: PanelOut,
 }
@@ -30,9 +34,25 @@ impl Panels for GmPanels<'_> {
         self.place.clone()
     }
 
-    fn ui(&mut self, ui: &mut Ui, panel: Panel) {
+    fn title(&self, lang: Lang, panel: &Panel) -> String {
+        match panel {
+            Panel::Page(id) => wiki::tab_title(lang, self.wiki.as_deref(), id),
+            p => p.title(lang),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, panel: &Panel) {
         let lang = self.lang;
         match panel {
+            Panel::Wiki => match self.wiki.as_deref_mut() {
+                Some(w) => wiki::tree(ui, lang, w, &self.pages),
+                None => hint(ui, tr(lang, Key::WikiLoading)),
+            },
+            Panel::Page(id) => {
+                if let Some(w) = self.wiki.as_deref_mut() {
+                    wiki::page(ui, lang, w, id);
+                }
+            }
             Panel::Map => {
                 let rect = ui.max_rect();
                 let live = self.live.as_deref_mut();
@@ -104,15 +124,15 @@ impl Panels for PlayerPanels<'_> {
         self.state.campaign_name.clone()
     }
 
-    fn ui(&mut self, ui: &mut Ui, panel: Panel) {
+    fn ui(&mut self, ui: &mut Ui, panel: &Panel) {
         let lang = self.lang;
         match panel {
             Panel::Map => {
                 let rect = ui.max_rect();
                 screens::game(ui, lang, self.view, rect, rect, Some(self.state), false);
             }
-            // Not a player's panel; a saved layout never has it.
-            Panel::Scenes => {}
+            // Not a player's panels; a saved layout never has them.
+            Panel::Scenes | Panel::Wiki | Panel::Page(_) => {}
             Panel::Game => play::header(ui, lang, self.state),
             Panel::Characters => play::my_characters(ui, lang, self.state),
             Panel::Combat => {
@@ -126,6 +146,35 @@ impl Panels for PlayerPanels<'_> {
                     self.state.send_input();
                 }
             }
+        }
+    }
+}
+
+/// The GM's wiki screen: the tree and the pages.
+pub struct WikiPanels<'a> {
+    pub lang: Lang,
+    pub place: Option<String>,
+    pub wiki: &'a mut Wiki,
+    pub pages: Vec<String>,
+}
+
+impl Panels for WikiPanels<'_> {
+    fn place(&self) -> Option<String> {
+        self.place.clone()
+    }
+
+    fn title(&self, lang: Lang, panel: &Panel) -> String {
+        match panel {
+            Panel::Page(id) => wiki::tab_title(lang, Some(self.wiki), id),
+            p => p.title(lang),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, panel: &Panel) {
+        match panel {
+            Panel::Wiki => wiki::tree(ui, self.lang, self.wiki, &self.pages),
+            Panel::Page(id) => wiki::page(ui, self.lang, self.wiki, id),
+            _ => {}
         }
     }
 }

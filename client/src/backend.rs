@@ -65,6 +65,7 @@ pub enum Request {
     },
     /// End the game and close the server to the network again.
     EndGame,
+    Wiki(crate::wiki::net::Call),
 }
 
 /// A game the GM is running for players.
@@ -125,6 +126,7 @@ pub enum Update {
         code: String,
     },
     GameEnded,
+    Wiki(crate::wiki::net::Reply),
 }
 
 pub struct Backend {
@@ -331,6 +333,12 @@ fn run(
                     return;
                 }
                 Update::GameEnded
+            }
+            Request::Wiki(call) => {
+                for reply in crate::wiki::net::perform(api, call) {
+                    send(Update::Wiki(reply));
+                }
+                continue;
             }
         };
         send(update);
