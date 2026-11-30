@@ -1,7 +1,9 @@
 //! TTRPG CORE client. Portable: everything it writes stays in `data/` next
 //! to the executable (see ADR-0016).
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// A window app in every build: no console opens next to it. `ttrpg-core.exe mcp`
+// still talks over stdio, since the agent that starts it gives it pipes.
+#![windows_subsystem = "windows"]
 
 mod api;
 mod app;

@@ -117,6 +117,8 @@ pub struct App {
     /// The GM's game open to players, and the GM's live view of it.
     host: HostView,
     gm_live: Option<LiveState>,
+    /// The campaign `gm_live` is the table of: open to players or not.
+    gm_campaign: Option<String>,
     /// The game system the GM's client last offered players as the rules host.
     rules_hosted: Option<String>,
     /// A game the user joined as a player.
@@ -167,6 +169,10 @@ impl App {
         Self {
             table,
             host,
+            gm_campaign: gm_live
+                .as_ref()
+                .and(open_campaign.as_ref())
+                .map(|c| c.id.clone()),
             gm_live,
             rules_hosted: None,
             play,
@@ -259,28 +265,35 @@ impl App {
                         t.notice = Some(tr(lang, key).to_owned());
                     }
                 }
+                Update::TableReady(access) => {
+                    // Only if nothing else took the table meanwhile.
+                    if self.host.hosting.is_none()
+                        && self.table.as_ref().map(|t| &t.campaign_id) == Some(&access.campaign_id)
+                    {
+                        self.gm_live =
+                            Some(gm_table(&self.ctx, &access.local, &access.campaign_id));
+                        self.gm_campaign = Some(access.campaign_id.clone());
+                        self.game.map = Default::default();
+                    }
+                }
                 Update::Hosting(hosting) => {
                     self.host.busy = false;
                     self.host.error = None;
-                    let target = Target::Local {
-                        authority: hosting.local.authority.clone(),
-                        cookie: hosting.local.cookie.clone(),
-                    };
-                    let mut state = LiveState::new(Live::connect(target, self.ctx.clone()));
-                    state.images =
-                        crate::images::Images::with_source(crate::images::Source::Local {
-                            api: crate::api::Api::with_session(
-                                &format!("http://{}", hosting.local.authority),
-                                &hosting.local.cookie,
-                            ),
-                            campaign_id: hosting.campaign_id.clone(),
-                        });
-                    self.gm_live = Some(state);
+                    self.gm_live = Some(gm_table(&self.ctx, &hosting.local, &hosting.campaign_id));
+                    self.gm_campaign = Some(hosting.campaign_id.clone());
                     self.game.map = Default::default();
                     self.host.hosting = Some(*hosting);
                 }
                 Update::HostFailed { code } => {
                     self.host.busy = false;
+                    // The server may have restarted: the GM's own table again.
+                    if let Some(t) = &self.table {
+                        self.gm_live = None;
+                        self.gm_campaign = None;
+                        backend.send(Request::OpenTable {
+                            campaign_id: t.campaign_id.clone(),
+                        });
+                    }
                     self.host.error = Some(if code == "no_lan" {
                         Key::HostNoLan
                     } else {
@@ -290,6 +303,13 @@ impl App {
                 Update::GameEnded => {
                     self.host = HostView::default();
                     self.gm_live = None;
+                    self.gm_campaign = None;
+                    // Back to the GM's own table of the open campaign.
+                    if let Some(t) = &self.table {
+                        backend.send(Request::OpenTable {
+                            campaign_id: t.campaign_id.clone(),
+                        });
+                    }
                 }
                 Update::RequestFailed { code } => {
                     if let Some(dialog) = &mut self.dialog {
@@ -428,20 +448,14 @@ impl App {
                                 rect.bottom(),
                             ),
                         );
-                        let hosted = self.host.hosting.as_ref().map(|h| &h.campaign_id)
-                            == self.table.as_ref().map(|t| &t.campaign_id);
-                        let live = self.gm_live.as_mut().filter(|_| hosted);
+                        let here = self.gm_campaign.is_some()
+                            && self.gm_campaign.as_ref()
+                                == self.table.as_ref().map(|t| &t.campaign_id);
+                        let live = self.gm_live.as_mut().filter(|_| here);
                         screens::game(ui, lang, &mut self.game, rect, free, live, true);
+                        let live = self.gm_live.as_mut().filter(|_| here);
                         let out = self.table.as_mut().map(|t| {
-                            table::show(
-                                ui,
-                                lang,
-                                t,
-                                &self.systems,
-                                rect,
-                                &mut self.host,
-                                self.gm_live.as_mut(),
-                            )
+                            table::show(ui, lang, t, &self.systems, rect, &mut self.host, live)
                         });
                         if let Some(out) = out {
                             if let Some(action) = out.table {
@@ -515,6 +529,12 @@ impl App {
                     Source::Preview => preview_table(c),
                     Source::Server { backend, .. } => {
                         backend.send(Request::OpenCampaign(c.id.clone()));
+                        // The GM's own table, unless a game is open to players.
+                        if self.host.hosting.is_none() {
+                            backend.send(Request::OpenTable {
+                                campaign_id: c.id.clone(),
+                            });
+                        }
                         Table::new(c.id.clone(), c.system_id.clone())
                     }
                 });
@@ -540,8 +560,8 @@ impl App {
             character_id,
         } = action
         {
-            let hosted_here = match (&self.host.hosting, &self.table) {
-                (Some(h), Some(t)) => h.campaign_id == t.campaign_id,
+            let hosted_here = match (&self.gm_campaign, &self.table) {
+                (Some(c), Some(t)) => *c == t.campaign_id,
                 _ => false,
             };
             if hosted_here
@@ -644,6 +664,7 @@ impl App {
             }
             HostAction::End => {
                 self.gm_live = None;
+                self.gm_campaign = None;
                 backend.send(Request::EndGame);
             }
         }
@@ -653,7 +674,7 @@ impl App {
     fn update_live(&mut self) {
         let lang = self.lang();
         if let Some(live) = &mut self.gm_live {
-            let hosted = self.host.hosting.as_ref().map(|h| h.campaign_id.clone());
+            let hosted = self.gm_campaign.clone();
             let changes = live.update(lang);
             let mut table = self
                 .table
@@ -778,19 +799,20 @@ impl App {
         let Some(dialog) = &mut self.dialog else {
             return;
         };
-        match screens::new_campaign_dialog(ctx, lang, dialog) {
+        let choices = self.systems.choices();
+        match screens::new_campaign_dialog(ctx, lang, dialog, &choices) {
             Some(DialogAction::Close) => self.dialog = None,
-            Some(DialogAction::Submit(name)) => match &self.source {
+            Some(DialogAction::Submit { name, system_id }) => match &self.source {
                 Source::Server { backend, .. } => {
                     dialog.busy = true;
-                    backend.send(Request::CreateCampaign(name));
+                    backend.send(Request::CreateCampaign { name, system_id });
                 }
                 Source::Preview => {
                     let id = format!("preview-{}", self.campaigns.len());
                     self.campaigns.push(CampaignSummary {
                         id,
                         name,
-                        system_id: None,
+                        system_id,
                     });
                     self.dialog = None;
                 }
@@ -865,6 +887,20 @@ fn action_message(id: String, action: ChatAction) -> ChatMessage {
         action: Some(action),
         handout: None,
     }
+}
+
+/// The GM's live connection to the table of a campaign on the local server.
+fn gm_table(ctx: &egui::Context, local: &backend_mod::LocalAccess, campaign_id: &str) -> LiveState {
+    let target = Target::Local {
+        authority: local.authority.clone(),
+        cookie: local.cookie.clone(),
+    };
+    let mut state = LiveState::new(Live::connect(target, ctx.clone()));
+    state.images = crate::images::Images::with_source(crate::images::Source::Local {
+        api: crate::api::Api::with_session(&format!("http://{}", local.authority), &local.cookie),
+        campaign_id: campaign_id.to_owned(),
+    });
+    state
 }
 
 /// A game open to players, for checking the layout.

@@ -109,6 +109,8 @@ pub struct ToolState {
     /// Index into `PALETTE`.
     pub color: usize,
     pub template: TemplateShape,
+    /// The template tool removes templates instead of placing them.
+    pub erase_template: bool,
     /// The fog tool hides again instead of revealing.
     pub fog_hide: bool,
     /// The fog tool takes circles instead of rectangles.
@@ -249,7 +251,8 @@ pub fn template_data(grid: &Grid, shape: TemplateShape, from: Pos2, to: Pos2) ->
 }
 
 /// Who may delete a drawing: its author and the GM.
-fn erasable(d: &Drawing, me: Option<&String>, gm: bool) -> bool {
+/// Whether this client may remove a drawing: the GM any, a player their own.
+pub fn erasable(d: &Drawing, me: Option<&String>, gm: bool) -> bool {
     gm || (d.author_player_id.is_some() && d.author_player_id.as_ref() == me)
 }
 
@@ -292,6 +295,45 @@ pub fn drawing_at(
         _ => false,
     };
     scene.drawings.iter().rev().filter(|d| allow(d)).find(hit)
+}
+
+/// The box around a drawing, in scene pixels.
+pub fn drawing_bounds(grid: &Grid, d: &Drawing) -> Option<Rect> {
+    let num = |k: &str| d.data.get(k).and_then(Value::as_f64).map(|v| v as f32);
+    let around = |pts: &[Pos2]| {
+        let first = *pts.first()?;
+        Some(pts.iter().fold(Rect::from_min_max(first, first), |r, p| {
+            r.union(Rect::from_min_max(*p, *p))
+        }))
+    };
+    match d.kind.as_str() {
+        "freehand" => around(&points(&d.data)),
+        "rect" => Some(Rect::from_min_size(
+            pos2(num("x")?, num("y")?),
+            vec2(num("w")?, num("h")?),
+        )),
+        "circle" => Some(Rect::from_center_size(
+            pos2(num("x")?, num("y")?),
+            Vec2::splat(2.0 * num("r")?),
+        )),
+        "text" => {
+            let size = num("size")?;
+            let len = d
+                .data
+                .get("text")
+                .and_then(Value::as_str)
+                .map_or(0, |t| t.chars().count());
+            Some(Rect::from_min_size(
+                pos2(num("x")?, num("y")?),
+                vec2(len as f32 * size * 0.6, size * 1.2),
+            ))
+        }
+        "template" => match template_outline(grid, &d.data)? {
+            Outline::Circle(c, r) => Some(Rect::from_center_size(c, Vec2::splat(2.0 * r))),
+            Outline::Polygon(pts) => around(&pts),
+        },
+        _ => None,
+    }
 }
 
 fn points(data: &Value) -> Vec<Pos2> {
@@ -354,7 +396,8 @@ pub fn input(
     let world = |p: Pos2| camera.to_world(rect, p);
     let pointer = ui.input(|i| i.pointer.interact_pos()).map(world);
     let drawing_text = tool == Tool::Draw && tools.draw == DrawKind::Text;
-    let erasing = tool == Tool::Draw && tools.draw == DrawKind::Erase;
+    let erasing = (tool == Tool::Draw && tools.draw == DrawKind::Erase)
+        || (tool == Tool::Template && tools.erase_template);
 
     if response.drag_started_by(egui::PointerButton::Primary)
         && !drawing_text
@@ -404,7 +447,7 @@ pub fn input(
                 let focus = gm && ui.input(|i| i.modifiers.shift);
                 state.live.ping(&scene.id, at.x, at.y, focus);
             }
-            Tool::Draw if erasing => {
+            Tool::Draw | Tool::Template if erasing => {
                 let slop = 8.0 / camera.zoom;
                 if let Some(d) = drawing_at(scene, at, slop, |d| erasable(d, state.me.as_ref(), gm))
                 {
@@ -938,7 +981,17 @@ pub fn options(
                                     .clicked()
                                     {
                                         tools.template = s;
+                                        tools.erase_template = false;
                                     }
+                                }
+                                if widgets::bar_toggle(
+                                    ui,
+                                    tr(lang, Key::DrawErase),
+                                    tools.erase_template,
+                                )
+                                .clicked()
+                                {
+                                    tools.erase_template = !tools.erase_template;
                                 }
                                 swatches(ui, tools);
                             }
@@ -1151,5 +1204,45 @@ mod tests {
         assert!(erasable(&scene.drawings[0], Some(&me), false));
         assert!(!erasable(&scene.drawings[1], Some(&me), false), "the GM's");
         assert!(erasable(&scene.drawings[1], None, true));
+    }
+
+    #[test]
+    fn drawings_have_a_box_to_pick_them_by() {
+        let grid: Grid = serde_json::from_value(serde_json::json!({
+            "type": "square", "sizePx": 70, "unitFt": 5, "offsetX": 0, "offsetY": 0,
+            "color": "#9aa8b3", "visible": true
+        }))
+        .unwrap();
+        let d = |kind: &str, data: serde_json::Value| Drawing {
+            id: "d".into(),
+            scene_id: "s".into(),
+            kind: kind.into(),
+            data,
+            color: "#fff".into(),
+            author_player_id: None,
+        };
+        let line = d(
+            "freehand",
+            serde_json::json!({ "points": [[10, 40], [60, 20]] }),
+        );
+        assert_eq!(
+            drawing_bounds(&grid, &line),
+            Some(Rect::from_min_max(pos2(10.0, 20.0), pos2(60.0, 40.0)))
+        );
+        let sphere = d(
+            "template",
+            serde_json::json!({ "shape": "sphere", "x": 100, "y": 100, "size": 5 }),
+        );
+        assert_eq!(
+            drawing_bounds(&grid, &sphere),
+            Some(Rect::from_center_size(
+                pos2(100.0, 100.0),
+                vec2(140.0, 140.0)
+            ))
+        );
+        assert_eq!(
+            drawing_bounds(&grid, &d("rect", serde_json::json!({}))),
+            None
+        );
     }
 }

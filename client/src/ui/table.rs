@@ -315,14 +315,9 @@ pub fn show(
                         .collect()
                 })
                 .unwrap_or_default();
-            let hosted_here = host
-                .hosting
-                .as_ref()
-                .is_some_and(|h| h.campaign_id == table.campaign_id);
-            let can_place = hosted_here
-                && live
-                    .as_deref()
-                    .is_some_and(|l| l.link == Link::Online && l.map.scene.is_some());
+            let can_place = live
+                .as_deref()
+                .is_some_and(|l| l.link == Link::Online && l.map.scene.is_some());
             out.table = characters(&mut top, lang, table, systems, &players, can_place);
             let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(chat_rect));
             let names = live.as_ref().map(|l| l.names()).unwrap_or_default();
@@ -366,13 +361,18 @@ fn characters(
                     .map_or(id.to_owned(), |(_, name)| name.clone())
             })
             .unwrap_or_else(|| tr(lang, Key::TableSystemNone).to_owned());
+        // The system is chosen when the campaign is made; only a campaign
+        // from before that has none and picks it here.
+        if table.system_id.is_some() {
+            ui.label(RichText::new(current).color(color::TEXT));
+            return;
+        }
         egui::ComboBox::from_id_salt("table_system")
             .selected_text(current)
             .width(ui.available_width())
             .show_ui(ui, |ui| {
                 for (id, name) in &choices {
-                    let selected = table.system_id.as_deref() == Some(id.as_str());
-                    if ui.selectable_label(selected, name).clicked() && !selected {
+                    if ui.selectable_label(false, name).clicked() {
                         out = Some(TableAction::SetSystem(id.clone()));
                     }
                 }
