@@ -1464,7 +1464,7 @@ mod tests {
         until("guard", &mut gm, &mut me, &|_, me| {
             me.map.scene.as_ref().unwrap().tokens.len() == 1
         });
-        gm.live.set_fog(&cellar, true);
+        gm.live.set_fog(&cellar, true, None, None);
         until("fog on", &mut gm, &mut me, &|_, me| {
             let s = me.map.scene.as_ref().unwrap();
             s.fog.enabled && s.tokens.is_empty()
@@ -1594,6 +1594,42 @@ mod tests {
         until("door gone", &mut gm, &mut me, &|gm, me| {
             gm.map.scene.as_ref().unwrap().walls.len() == 1
                 && me.map.scene.as_ref().unwrap().walls.len() == 1
+        });
+
+        // Sight: the player's token below the wall does not see the guard
+        // until it steps where the door was.
+        gm.live.create_token(
+            &cellar,
+            crate::ui::map::character_token(
+                &cellar_scene,
+                egui::pos2(105.0, 385.0),
+                "Разведчик",
+                Some(&my_id),
+                None,
+            ),
+        );
+        until("scout", &mut gm, &mut me, &|_, me| {
+            me.map
+                .scene
+                .as_ref()
+                .unwrap()
+                .tokens
+                .iter()
+                .any(|t| t.name == "Разведчик")
+        });
+        gm.live.set_fog(&cellar, true, Some(true), Some(true));
+        until("vision", &mut gm, &mut me, &|_, me| {
+            let s = me.map.scene.as_ref().unwrap();
+            s.fog.vision() && s.tokens.len() == 1 && s.tokens[0].name == "Разведчик"
+        });
+        let scout = me.map.scene.as_ref().unwrap().tokens[0].clone();
+        me.live.move_token(&scout.id, 175.0, 385.0);
+        until("sees the guard", &mut gm, &mut me, &|_, me| {
+            me.map.scene.as_ref().unwrap().tokens.len() == 2
+        });
+        gm.live.forget_fog(&cellar);
+        until("forgotten", &mut gm, &mut me, &|_, me| {
+            me.map.scene.as_ref().unwrap().fog.epoch == 1
         });
 
         // A ruler and pings reach the others; the GM's focus moves cameras.

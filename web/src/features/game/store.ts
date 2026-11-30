@@ -237,22 +237,17 @@ export function createGameStore(): StoreApi<GameState> {
           const token = e.d.token
           const dragging = withoutDrag(state.dragging, token.id)
           if (game.scene?.id !== token.sceneId) return { lastSeq: e.seq, dragging }
-          return {
-            lastSeq: e.seq,
-            dragging,
-            game: {
-              ...game,
-              scene: { ...game.scene, tokens: upsertToken(game.scene.tokens, token) },
-            },
-          }
+          const tokens = e.d.tokens ?? upsertToken(game.scene.tokens, token)
+          return { lastSeq: e.seq, dragging, game: { ...game, scene: { ...game.scene, tokens } } }
         }
         if (isTokenRemoved(e)) {
           const id = e.d.tokenId
           const dragging = withoutDrag(state.dragging, id)
-          if (game.scene === null || !game.scene.tokens.some((t) => t.id === id)) {
+          if (game.scene === null) return { lastSeq: e.seq, dragging }
+          if (e.d.tokens === undefined && !game.scene.tokens.some((t) => t.id === id)) {
             return { lastSeq: e.seq, dragging }
           }
-          const tokens = game.scene.tokens.filter((t) => t.id !== id)
+          const tokens = e.d.tokens ?? game.scene.tokens.filter((t) => t.id !== id)
           return { lastSeq: e.seq, dragging, game: { ...game, scene: { ...game.scene, tokens } } }
         }
         if (isDrawingChanged(e)) {

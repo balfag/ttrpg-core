@@ -128,6 +128,8 @@ pub struct ToolState {
     text: Option<(Pos2, String)>,
     /// The fog picture: scene id, fog revision, for the GM, texture.
     fog: Option<(String, u64, bool, TextureHandle)>,
+    /// The fog of a scene with vision.
+    pub(crate) sight: crate::ui::sight::Sight,
 }
 
 impl std::fmt::Debug for ToolState {
@@ -413,6 +415,11 @@ pub fn input(
         crate::ui::walls::input(ui, tools, state, response, camera, rect, scene, tool);
         return;
     }
+    // With vision there is nothing to paint the fog with.
+    if tool == Tool::Fog && scene.fog.vision() {
+        tools.reset();
+        return;
+    }
     let world = |p: Pos2| camera.to_world(rect, p);
     let pointer = ui.input(|i| i.pointer.interact_pos()).map(world);
     let drawing_text = tool == Tool::Draw && tools.draw == DrawKind::Text;
@@ -670,8 +677,16 @@ pub fn draw_fog(
     scene: &Scene,
     rev: u64,
     gm: bool,
+    me: Option<&str>,
+    memory: Option<&std::path::Path>,
 ) {
     if !scene.fog.enabled {
+        return;
+    }
+    if scene.fog.vision() {
+        tools
+            .sight
+            .draw(ui, painter, camera, rect, scene, me, gm, memory);
         return;
     }
     let fresh = tools
@@ -981,7 +996,7 @@ pub fn options(
         .map
         .scene
         .as_ref()
-        .map(|s| (s.id.clone(), s.fog.enabled, s.width, s.height));
+        .map(|s| (s.id.clone(), s.fog.clone(), s.width, s.height));
     egui::Area::new(egui::Id::unique("map_tool_options"))
         .order(egui::Order::Middle)
         .pivot(Align2::CENTER_BOTTOM)
@@ -1042,20 +1057,54 @@ pub fn options(
                                 notes_hint(ui, lang, tools);
                             }
                             Tool::Fog => {
-                                let Some((id, enabled, w, h)) = scene.clone() else {
+                                let Some((id, fog, w, h)) = scene.clone() else {
                                     return;
                                 };
-                                let mut on = enabled;
-                                if ui
-                                    .add_enabled(
-                                        online,
-                                        egui::Checkbox::new(&mut on, tr(lang, Key::FogOn)),
-                                    )
-                                    .changed()
+                                // The fog of the scene: none, by hand, or by sight.
+                                let mode = |f: &crate::map::Fog| match (f.enabled, f.vision) {
+                                    (false, _) => 0,
+                                    (true, false) => 1,
+                                    (true, true) => 2,
+                                };
+                                for (i, key) in [Key::FogNone, Key::FogManual, Key::FogVision]
+                                    .into_iter()
+                                    .enumerate()
                                 {
-                                    state.live.set_fog(&id, on);
+                                    if widgets::bar_toggle(ui, tr(lang, key), mode(&fog) == i)
+                                        .clicked()
+                                        && online
+                                        && mode(&fog) != i
+                                    {
+                                        state.live.set_fog(&id, i > 0, Some(i == 2), None);
+                                    }
                                 }
                                 ui.add_space(8.0);
+                                if fog.vision() {
+                                    let mut keep = fog.explored;
+                                    if ui
+                                        .add_enabled(
+                                            online,
+                                            egui::Checkbox::new(
+                                                &mut keep,
+                                                tr(lang, Key::FogExplored),
+                                            ),
+                                        )
+                                        .changed()
+                                    {
+                                        state.live.set_fog(&id, true, None, Some(keep));
+                                    }
+                                    if fog.explored
+                                        && widgets::bar_toggle(ui, tr(lang, Key::FogForget), false)
+                                            .clicked()
+                                        && online
+                                    {
+                                        state.live.forget_fog(&id);
+                                    }
+                                    return;
+                                }
+                                if !fog.enabled {
+                                    return;
+                                }
                                 if widgets::bar_toggle(
                                     ui,
                                     tr(lang, Key::FogReveal),

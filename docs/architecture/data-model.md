@@ -79,7 +79,7 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 - `name` — 1–200 символов; `sort` — `INTEGER`, порядок в списке (новая сцена — в конец); `width`, `height` — 100–20000 px, по умолчанию `2800`×`2100` (40×30 клеток по 70 px).
 - `grid` — `{type, sizePx, unitFt, offsetX, offsetY, color, visible}`: `type` — `square` \| `hexPointy` \| `hexFlat`; `sizePx` 10–500 (по умолчанию 70); `unitFt` 1–100 (по умолчанию 5); `offsetX`, `offsetY` — `0..sizePx`; `color` — `#rrggbb`; `visible` — bool.
 - `background_asset_id` → `asset(id)` `ON DELETE RESTRICT`. Если при `scene.update` задан фон, а `width`/`height` не переданы, они берутся из размеров ассета.
-- `fog` — `{enabled, ops: [{op: reveal|hide, shape}]}`, не больше 500 операций; фигуры — как в протоколе (`rect`, `polygon` 3–200 точек, `circle`). Новая сцена: `{"enabled": false, "ops": []}`. Отдельной таблицы тумана нет: он всегда читается и пишется вместе со сценой.
+- `fog` — `{enabled, ops: [{op: reveal|hide, shape}], vision, explored, epoch}`, не больше 500 операций; `vision` — туман по зрению фишек через стены, `explored` — помнить исследованное, `epoch` — растёт, когда мастер велит забыть исследованное (у старых сцен этих полей нет — значит `false`/`0`); фигуры — как в протоколе (`rect`, `polygon` 3–200 точек, `circle`). Новая сцена: `{"enabled": false, "ops": []}`. Отдельной таблицы тумана нет: он всегда читается и пишется вместе со сценой.
 - `campaign.active_scene_id` → `scene(id)` `ON DELETE SET NULL`; добавляется миграцией сцен (`ALTER TABLE`). Удаление активной сцены запрещено командой, `SET NULL` — страховка.
 
 ### Token

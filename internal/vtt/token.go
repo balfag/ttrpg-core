@@ -48,9 +48,15 @@ type tokenScene struct {
 	height int
 	active bool
 	fog    protocol.Fog
+	// With vision on: the walls and the tokens of the scene before the change.
+	walls  []protocol.Wall
+	tokens []protocol.Token
+	cell   float64
 }
 
-func (sc tokenScene) state() sceneState { return sceneState{Active: sc.active, Fog: sc.fog} }
+func (sc tokenScene) state() sceneState {
+	return sceneState{Active: sc.active, Fog: sc.fog, Walls: sc.walls, Tokens: sc.tokens, Cell: sc.cell}
+}
 
 const rowSelect = `SELECT t.id, t.scene_id, t.layer, t.x, t.y, t.w, t.h, t.rotation, t.z, t.name, t.name_visibility,
 	t.image_asset_id, t.hidden, t.locked, t.owners, t.bars, t.conditions, t.character_id FROM token t`
@@ -142,7 +148,16 @@ func loadTokenScene(ctx context.Context, q queryer, campaignID, sceneID string) 
 	if err != nil {
 		return tokenScene{}, err
 	}
-	return tokenScene{id: row.id, width: row.width, height: row.height, active: active == row.id, fog: row.fog}, nil
+	sc := tokenScene{id: row.id, width: row.width, height: row.height, active: active == row.id, fog: row.fog, cell: float64(row.grid.SizePx)}
+	if sc.state().vision() {
+		if sc.walls, err = listWalls(ctx, q, row.id); err != nil {
+			return tokenScene{}, err
+		}
+		if sc.tokens, err = listTokens(ctx, q, row.id); err != nil {
+			return tokenScene{}, err
+		}
+	}
+	return sc, nil
 }
 
 func finite(ns ...float64) bool {
@@ -445,7 +460,7 @@ func (s *Service) CreateToken(ctx context.Context, campaignID string, in protoco
 			t.Hidden, t.Locked, owners, bars, conditions, characterID(t), nowMs, nowMs); err != nil {
 			return fmt.Errorf("insert token: %w", err)
 		}
-		res = TokenResult{Token: t, State: sc.state()}
+		res = TokenResult{Token: t, State: sc.state().with(t)}
 		return nil
 	})
 	return res, err
@@ -480,7 +495,7 @@ func (s *Service) UpdateToken(ctx context.Context, campaignID string, in protoco
 		if err := s.saveToken(ctx, tx, t); err != nil {
 			return err
 		}
-		res = TokenResult{Token: t, State: sc.state()}
+		res = TokenResult{Token: t, State: sc.state().with(t)}
 		return nil
 	})
 	return res, err
@@ -505,7 +520,7 @@ func (s *Service) MoveToken(ctx context.Context, campaignID string, in protocol.
 		if err := s.saveToken(ctx, tx, t); err != nil {
 			return err
 		}
-		res = TokenResult{Token: t, State: state}
+		res = TokenResult{Token: t, State: state.with(t)}
 		return nil
 	})
 	return res, err
@@ -544,7 +559,7 @@ func (s *Service) DeleteToken(ctx context.Context, campaignID, tokenID string) (
 		if err != nil {
 			return err
 		}
-		res = TokenResult{Token: t, State: sc.state(), Combat: combat}
+		res = TokenResult{Token: t, State: sc.state().without(t.ID), Combat: combat}
 		return nil
 	})
 	return res, err
@@ -563,7 +578,7 @@ func (s *Service) PlayerCanSeeTokenImage(ctx context.Context, campaignID, player
 	if err != nil || active == "" {
 		return false, err
 	}
-	scene, err := loadScene(ctx, s.db, campaignID, active)
+	sc, err := loadTokenScene(ctx, s.db, campaignID, active)
 	if err != nil {
 		return false, err
 	}
@@ -573,7 +588,7 @@ func (s *Service) PlayerCanSeeTokenImage(ctx context.Context, campaignID, player
 	}
 	v := ws.Viewer{PlayerID: playerID}
 	for _, t := range tokens {
-		if t.Image != nil && t.Image.AssetID == assetID && TokenVisible(t, v, sceneState{Active: true, Fog: scene.fog}) {
+		if t.Image != nil && t.Image.AssetID == assetID && TokenVisible(t, v, sc.state()) {
 			return true, nil
 		}
 	}

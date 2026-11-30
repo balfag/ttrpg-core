@@ -204,10 +204,26 @@ pub struct Fog {
     pub enabled: bool,
     #[serde(default)]
     pub ops: Vec<FogOp>,
+    /// With `enabled`: players see what their tokens see past the walls,
+    /// and the steps do not count.
+    #[serde(default)]
+    pub vision: bool,
+    /// With vision: players keep, greyed, the places they saw.
+    #[serde(default)]
+    pub explored: bool,
+    /// Grows when the GM makes the players forget what they explored.
+    #[serde(default)]
+    pub epoch: i64,
 }
 
 impl Fog {
-    /// Whether a point is covered: the last step containing it decides.
+    /// Whether players see by the sight of their tokens.
+    pub fn vision(&self) -> bool {
+        self.enabled && self.vision
+    }
+
+    /// Whether a point is covered by the steps: the last step containing it
+    /// decides. With vision the sight decides instead (`ui::sight`).
     pub fn hides(&self, p: Pos2) -> bool {
         self.enabled
             && self
@@ -371,6 +387,9 @@ pub enum MapEvent {
         scene_id: String,
         combat: Option<Box<Combat>>,
     },
+    /// An event that came, on a scene with vision, with every token the
+    /// player sees now: their list becomes that.
+    Seen(Box<MapEvent>, Vec<Token>),
 }
 
 /// Turns a map message into an event; `None` for other messages.
@@ -395,6 +414,19 @@ pub fn parse(t: &str, d: Value) -> Option<MapEvent> {
         x: f32,
         #[serde(default)]
         y: f32,
+    }
+    // On a scene with vision a player's list of tokens follows the sight.
+    if matches!(
+        t,
+        "token.changed" | "token.removed" | "walls.changed" | "walls.removed"
+    ) && let Some(seen) = d.get("tokens").cloned()
+    {
+        let seen: Vec<Token> = serde_json::from_value(seen).ok()?;
+        let mut d = d;
+        if let Some(o) = d.as_object_mut() {
+            o.remove("tokens");
+        }
+        return Some(MapEvent::Seen(Box::new(parse(t, d)?), seen));
     }
     Some(match t {
         "scenes.changed" => MapEvent::Scenes(serde_json::from_value::<Scenes>(d).ok()?.scenes),
@@ -601,6 +633,23 @@ impl Map {
 
     pub fn apply(&mut self, event: MapEvent) {
         match event {
+            MapEvent::Seen(event, tokens) => {
+                let scene_id = match event.as_ref() {
+                    MapEvent::TokenChanged(t) => Some(t.scene_id.clone()),
+                    MapEvent::WallsChanged { scene_id, .. }
+                    | MapEvent::WallsRemoved { scene_id, .. } => Some(scene_id.clone()),
+                    _ => self.scene.as_ref().map(|s| s.id.clone()),
+                };
+                self.apply(*event);
+                if let Some(scene) = self
+                    .scene
+                    .as_mut()
+                    .filter(|s| Some(&s.id) == scene_id.as_ref())
+                {
+                    scene.tokens = tokens;
+                    scene.sort();
+                }
+            }
             MapEvent::Scenes(list) => self.scenes = list,
             MapEvent::SceneChanged(s) => {
                 if let Some(item) = self.scenes.iter_mut().find(|i| i.id == s.id) {

@@ -69,6 +69,8 @@ pub struct LiveState {
     pub initiative_rolls: Vec<String>,
     /// A handout that just came to this player, to open.
     pub handout: Option<crate::api::ChatHandout>,
+    /// Where a player keeps the places they explored on scenes with vision.
+    pub memory: Option<std::path::PathBuf>,
 }
 
 /// What the events of a frame changed, for the GM's table.
@@ -105,6 +107,7 @@ impl LiveState {
             view_request: None,
             initiative_rolls: Vec::new(),
             handout: None,
+            memory: None,
         }
     }
 

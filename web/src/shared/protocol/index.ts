@@ -139,6 +139,12 @@ export interface Fog {
   enabled: boolean
   /** In the order of application: the last op whose shape holds a point decides. */
   ops: FogOp[]
+  /** With enabled: players see what their tokens see past the walls; ops do not count. */
+  vision?: boolean
+  /** With vision: players keep, greyed, the places they saw. */
+  explored?: boolean
+  /** Grows when the GM makes the players forget what they explored. */
+  epoch?: number
 }
 export interface TokenBar {
   key: string
@@ -367,8 +373,17 @@ export type FogChangedMessage = {
   seq: number
   d: { sceneId: string; fog: Fog; tokens?: Token[] }
 }
-export type TokenChangedMessage = { t: 'token.changed'; seq: number; d: { token: Token } }
-export type TokenRemovedMessage = { t: 'token.removed'; seq: number; d: { tokenId: string } }
+/** tokens, to a player on a scene with vision: every token they see now, replacing their list. */
+export type TokenChangedMessage = {
+  t: 'token.changed'
+  seq: number
+  d: { token: Token; tokens?: Token[] }
+}
+export type TokenRemovedMessage = {
+  t: 'token.removed'
+  seq: number
+  d: { tokenId: string; tokens?: Token[] }
+}
 /** TokenDraggingMessage is transient: it has no seq. */
 export type TokenDraggingMessage = {
   t: 'token.dragging'
@@ -379,12 +394,12 @@ export type DrawingRemovedMessage = { t: 'drawing.removed'; seq: number; d: { dr
 export type WallsChangedMessage = {
   t: 'walls.changed'
   seq: number
-  d: { sceneId: string; walls: Wall[] }
+  d: { sceneId: string; walls: Wall[]; tokens?: Token[] }
 }
 export type WallsRemovedMessage = {
   t: 'walls.removed'
   seq: number
-  d: { sceneId: string; wallIds: string[] }
+  d: { sceneId: string; wallIds: string[]; tokens?: Token[] }
 }
 export type WallCreateAckMessage = { t: 'ack'; re: string; d: { wallIds: string[] } }
 export type DrawingCreateAckMessage = { t: 'ack'; re: string; d: { drawingId: string } }
@@ -521,7 +536,13 @@ function isFogOp(v: unknown): v is FogOp {
 
 function isFog(v: unknown): v is Fog {
   return (
-    isObject(v) && typeof v.enabled === 'boolean' && Array.isArray(v.ops) && v.ops.every(isFogOp)
+    isObject(v) &&
+    typeof v.enabled === 'boolean' &&
+    Array.isArray(v.ops) &&
+    v.ops.every(isFogOp) &&
+    (v.vision === undefined || typeof v.vision === 'boolean') &&
+    (v.explored === undefined || typeof v.explored === 'boolean') &&
+    (v.epoch === undefined || isInteger(v.epoch, 0))
   )
 }
 
@@ -935,7 +956,8 @@ export function isTokenChanged(v: unknown): v is TokenChangedMessage {
     v.t === MessageType.TokenChanged &&
     isInteger(v.seq, 1) &&
     isObject(v.d) &&
-    isToken(v.d.token)
+    isToken(v.d.token) &&
+    isSeenList(v.d.tokens)
   )
 }
 
@@ -945,8 +967,14 @@ export function isTokenRemoved(v: unknown): v is TokenRemovedMessage {
     v.t === MessageType.TokenRemoved &&
     isInteger(v.seq, 1) &&
     isObject(v.d) &&
-    typeof v.d.tokenId === 'string'
+    typeof v.d.tokenId === 'string' &&
+    isSeenList(v.d.tokens)
   )
+}
+
+/** isSeenList checks the tokens a player sees on a scene with vision, if sent. */
+function isSeenList(v: unknown): boolean {
+  return v === undefined || (Array.isArray(v) && v.every(isToken))
 }
 
 export function isTokenDragging(v: unknown): v is TokenDraggingMessage {
@@ -989,7 +1017,8 @@ export function isWallsChanged(v: unknown): v is WallsChangedMessage {
     isObject(v.d) &&
     typeof v.d.sceneId === 'string' &&
     Array.isArray(v.d.walls) &&
-    v.d.walls.every(isWall)
+    v.d.walls.every(isWall) &&
+    isSeenList(v.d.tokens)
   )
 }
 
@@ -1001,7 +1030,8 @@ export function isWallsRemoved(v: unknown): v is WallsRemovedMessage {
     isObject(v.d) &&
     typeof v.d.sceneId === 'string' &&
     Array.isArray(v.d.wallIds) &&
-    v.d.wallIds.every((id) => typeof id === 'string')
+    v.d.wallIds.every((id) => typeof id === 'string') &&
+    isSeenList(v.d.tokens)
   )
 }
 

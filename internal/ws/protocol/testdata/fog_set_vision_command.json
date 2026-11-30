@@ -1,0 +1,10 @@
+{
+  "t": "fog.set",
+  "id": "c-34",
+  "d": {
+    "sceneId": "01J00000000000000000000SC2",
+    "enabled": true,
+    "vision": true,
+    "explored": true
+  }
+}

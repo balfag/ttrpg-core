@@ -22,7 +22,10 @@
       },
       "fog": {
         "enabled": false,
-        "ops": []
+        "ops": [],
+        "vision": false,
+        "explored": false,
+        "epoch": 0
       },
       "tokens": [],
       "drawings": [],
