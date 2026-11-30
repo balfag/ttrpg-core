@@ -2,7 +2,9 @@
 //! with sample pages, so the screens can be seen and tried without a server.
 
 use super::doc::{self, Block, Item, ListKind, Node};
-use super::net::{Call, Hit, Page, PageRef, Reply, Segment, TrashItem, TreeNode};
+use super::net::{
+    Call, Hit, Page, PageRef, Reply, Segment, Start, Tag, TagCount, Template, TrashItem, TreeNode,
+};
 
 struct Stored {
     page: Page,
@@ -13,6 +15,8 @@ struct Stored {
 pub struct Fake {
     campaign_id: String,
     pages: Vec<Stored>,
+    tags: Vec<Tag>,
+    templates: Vec<(Template, serde_json::Value)>,
     next: u32,
 }
 
@@ -31,6 +35,8 @@ impl Fake {
         let mut fake = Self {
             campaign_id: campaign_id.to_owned(),
             pages: Vec::new(),
+            tags: Vec::new(),
+            templates: Vec::new(),
             next: 0,
         };
         let world = fake.add(None, "Мир", "🗺", vec![
@@ -50,7 +56,7 @@ impl Fake {
                 ],
             }),
         ]);
-        fake.add(
+        let city = fake.add(
             Some(&world),
             "Город Мирта",
             "🏰",
@@ -61,7 +67,7 @@ impl Fake {
                 )])),
             ],
         );
-        fake.add(
+        let tavern = fake.add(
             Some(&world),
             "Таверна «Пьяный гусь»",
             "🍺",
@@ -107,13 +113,25 @@ impl Fake {
                 }),
             ],
         );
+        fake.set_tags(&world, &["Побережье", "Локация"]);
+        fake.set_tags(&city, &["Мирта", "Локация"]);
+        fake.set_tags(&tavern, &["Мирта", "Локация", "Таверна"]);
+        fake.save_template(&tavern, "Заведение");
         fake
     }
 
     fn add(&mut self, parent: Option<&str>, title: &str, icon: &str, blocks: Vec<Node>) -> String {
-        self.next += 1;
-        // Shaped like a ULID: 26 characters.
-        let id = format!("PREVIEW{:019}", self.next);
+        self.add_json(parent, title, icon, doc::to_json(&blocks))
+    }
+
+    fn add_json(
+        &mut self,
+        parent: Option<&str>,
+        title: &str,
+        icon: &str,
+        content: serde_json::Value,
+    ) -> String {
+        let id = self.id("PREVIEW");
         let position = self
             .live()
             .filter(|s| s.page.parent_id.as_deref() == parent)
@@ -128,7 +146,8 @@ impl Fake {
                 title: title.into(),
                 icon: icon.into(),
                 cover_asset_id: None,
-                content: doc::to_json(&blocks),
+                content,
+                tags: Vec::new(),
                 path: Vec::new(),
                 version: 1,
                 updated_at: now(),
@@ -137,6 +156,71 @@ impl Fake {
             deleted_at: None,
         });
         id
+    }
+
+    fn id(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        // Shaped like a ULID: 26 characters.
+        format!("{prefix:A<7}{:019}", self.next)
+    }
+
+    /// Names a page's tags; new names make tags.
+    fn set_tags(&mut self, page_id: &str, names: &[&str]) -> Vec<Tag> {
+        let mut tags: Vec<Tag> = Vec::new();
+        for name in names {
+            let name = name.trim();
+            let key = name.to_lowercase();
+            if tags.iter().any(|t| t.name.to_lowercase() == key) {
+                continue;
+            }
+            let tag = match self.tags.iter().find(|t| t.name.to_lowercase() == key) {
+                Some(t) => t.clone(),
+                None => {
+                    let t = Tag {
+                        id: self.id("TAG"),
+                        name: name.to_owned(),
+                    };
+                    self.tags.push(t.clone());
+                    t
+                }
+            };
+            tags.push(tag);
+        }
+        tags.sort_by_key(|t| t.name.to_lowercase());
+        if let Some(s) = self.find(page_id) {
+            s.page.tags = tags.clone();
+        }
+        tags
+    }
+
+    fn save_template(&mut self, page_id: &str, name: &str) {
+        let Some(s) = self.live().find(|s| s.page.id == page_id) else {
+            return;
+        };
+        let (icon, content) = (s.page.icon.clone(), s.page.content.clone());
+        let t = Template {
+            id: self.id("TPL"),
+            name: name.to_owned(),
+            icon,
+        };
+        self.templates.push((t, content));
+    }
+
+    fn tag_counts(&self) -> Vec<TagCount> {
+        let mut out: Vec<TagCount> = self
+            .tags
+            .iter()
+            .map(|t| TagCount {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                page_count: self
+                    .live()
+                    .filter(|s| s.page.tags.iter().any(|p| p.id == t.id))
+                    .count() as i64,
+            })
+            .collect();
+        out.sort_by_key(|t| t.name.to_lowercase());
+        out
     }
 
     fn live(&self) -> impl Iterator<Item = &Stored> {
@@ -221,10 +305,14 @@ impl Fake {
                 }
             })
             .collect();
+        let mut templates: Vec<Template> = self.templates.iter().map(|(t, _)| t.clone()).collect();
+        templates.sort_by_key(|t| t.name.to_lowercase());
         Reply::Loaded {
             campaign_id: self.campaign_id.clone(),
             tree,
             trash,
+            tags: self.tag_counts(),
+            templates,
         }
     }
 
@@ -261,8 +349,23 @@ impl Fake {
                 Some(p) => vec![Reply::Opened(p)],
                 None => vec![Reply::Missing { page_id }],
             },
-            Call::Create { parent_id, .. } => {
-                let id = self.add(parent_id.as_deref(), "", "", doc::empty());
+            Call::Create {
+                parent_id, start, ..
+            } => {
+                let (icon, content) = match start {
+                    Start::Blank => (String::new(), doc::to_json(&doc::empty())),
+                    Start::Content { icon, content } => (icon, content),
+                    Start::Template(id) => match self.templates.iter().find(|(t, _)| t.id == id) {
+                        Some((t, c)) => (t.icon.clone(), c.clone()),
+                        None => {
+                            return vec![Reply::Failed {
+                                code: "not_found".into(),
+                                page_id: None,
+                            }];
+                        }
+                    },
+                };
+                let id = self.add_json(parent_id.as_deref(), "", &icon, content);
                 let page = self.page(&id).expect("just made");
                 vec![Reply::Created(page), self.loaded()]
             }
@@ -325,23 +428,36 @@ impl Fake {
                 self.pages.retain(|s| s.deleted_at.is_none());
                 vec![self.loaded()]
             }
-            Call::Search { query, seq, .. } => {
+            Call::Search {
+                query, tag_id, seq, ..
+            } => {
                 let q = query.to_lowercase();
                 let hits = self
                     .live()
+                    .filter(|s| {
+                        tag_id
+                            .as_ref()
+                            .is_none_or(|t| s.page.tags.iter().any(|p| p.id == *t))
+                    })
                     .filter_map(|s| {
                         let text = doc::from_json(&s.page.content)
                             .map(|b| doc::plain_text(&b))
                             .unwrap_or_default();
                         let in_title = s.page.title.to_lowercase().contains(&q);
-                        let at = text.to_lowercase().find(&q);
+                        let at = (!q.is_empty())
+                            .then(|| text.to_lowercase().find(&q))
+                            .flatten();
                         (in_title || at.is_some()).then(|| Hit {
                             id: s.page.id.clone(),
                             title: s.page.title.clone(),
                             icon: s.page.icon.clone(),
                             kind: s.page.kind.clone(),
                             path: self.path(&s.page).into_iter().map(|r| r.title).collect(),
-                            snippet: snippet(&text, &q),
+                            snippet: if q.is_empty() {
+                                Vec::new()
+                            } else {
+                                snippet(&text, &q)
+                            },
                         })
                     })
                     .collect();
@@ -350,6 +466,77 @@ impl Fake {
                     seq,
                     hits,
                 }]
+            }
+            Call::SetTags { page_id, names, .. } => {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let tags = self.set_tags(&page_id, &names);
+                vec![Reply::Tagged { page_id, tags }, self.loaded()]
+            }
+            Call::RenameTag {
+                tag_id,
+                name,
+                merge,
+                ..
+            } => {
+                let key = name.trim().to_lowercase();
+                let other = self
+                    .tags
+                    .iter()
+                    .find(|t| t.id != tag_id && t.name.to_lowercase() == key)
+                    .cloned();
+                match other {
+                    Some(_) if !merge => return vec![Reply::TagTaken { tag_id, name }],
+                    Some(into) => {
+                        for s in &mut self.pages {
+                            let had = s.page.tags.iter().any(|t| t.id == tag_id);
+                            s.page.tags.retain(|t| t.id != tag_id);
+                            if had && !s.page.tags.iter().any(|t| t.id == into.id) {
+                                s.page.tags.push(into.clone());
+                            }
+                        }
+                        self.tags.retain(|t| t.id != tag_id);
+                    }
+                    None => {
+                        for t in &mut self.tags {
+                            if t.id == tag_id {
+                                t.name = name.trim().to_owned();
+                            }
+                        }
+                        for s in &mut self.pages {
+                            for t in &mut s.page.tags {
+                                if t.id == tag_id {
+                                    t.name = name.trim().to_owned();
+                                }
+                            }
+                        }
+                    }
+                }
+                vec![self.loaded()]
+            }
+            Call::DeleteTag { tag_id, .. } => {
+                self.tags.retain(|t| t.id != tag_id);
+                for s in &mut self.pages {
+                    s.page.tags.retain(|t| t.id != tag_id);
+                }
+                vec![self.loaded()]
+            }
+            Call::SaveTemplate { page_id, name, .. } => {
+                self.save_template(&page_id, &name);
+                vec![self.loaded()]
+            }
+            Call::RenameTemplate {
+                template_id, name, ..
+            } => {
+                for (t, _) in &mut self.templates {
+                    if t.id == template_id {
+                        t.name = name.clone();
+                    }
+                }
+                vec![self.loaded()]
+            }
+            Call::DeleteTemplate { template_id, .. } => {
+                self.templates.retain(|(t, _)| t.id != template_id);
+                vec![self.loaded()]
             }
         }
     }
@@ -422,7 +609,7 @@ mod tests {
         wiki.ensure_loaded();
         settle(&mut wiki, &mut fake);
         assert_eq!(wiki.children(None).len(), 3);
-        wiki.create(None);
+        wiki.create(None, Start::Blank);
         settle(&mut wiki, &mut fake);
         let id = wiki.take_opened().pop().unwrap();
         let p = wiki.pages.get_mut(&id).unwrap();
@@ -481,5 +668,136 @@ mod tests {
         settle(&mut wiki, &mut fake);
         let under = wiki.children(Some(&roots[0]));
         assert_eq!(under.last().unwrap().id, roots[1]);
+    }
+
+    fn searched(wiki: &mut Wiki, fake: &mut Fake, query: &str) -> Vec<String> {
+        wiki.search.query = query.into();
+        wiki.typed();
+        std::thread::sleep(crate::wiki::state::SEARCH_DELAY);
+        wiki.tick(false);
+        settle(wiki, fake);
+        wiki.search.hits.iter().map(|h| h.title.clone()).collect()
+    }
+
+    #[test]
+    fn tags_are_added_found_renamed_and_merged() {
+        let mut fake = Fake::new("c");
+        let mut wiki = Wiki::new("c");
+        wiki.ensure_loaded();
+        settle(&mut wiki, &mut fake);
+        assert_eq!(wiki.tags.len(), 4);
+        let quests = wiki.children(None)[2].id.clone();
+        wiki.open(&quests);
+        settle(&mut wiki, &mut fake);
+        // A known name keeps its spelling; the same name twice is one tag.
+        assert!(wiki.add_tag(&quests, "мирта"));
+        assert!(!wiki.add_tag(&quests, "МИРТА "));
+        assert!(wiki.add_tag(&quests, "Сюжет"));
+        settle(&mut wiki, &mut fake);
+        let names: Vec<&str> = wiki.pages[&quests]
+            .tags
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, ["Мирта", "Сюжет"]);
+        assert!(wiki.pages[&quests].tags.iter().all(|t| !t.id.is_empty()));
+        assert_eq!(wiki.tags.len(), 5);
+        assert_eq!(wiki.tag_hints(&quests, "т"), ["Таверна"]);
+
+        // `#tag` finds the pages with it, with words or without.
+        let mut found = searched(&mut wiki, &mut fake, "#мирта");
+        found.sort();
+        assert_eq!(found, ["Город Мирта", "Квесты", "Таверна «Пьяный гусь»"]);
+        assert_eq!(
+            searched(&mut wiki, &mut fake, "#Мирта гусь"),
+            ["Таверна «Пьяный гусь»"]
+        );
+        assert!(searched(&mut wiki, &mut fake, "#нет-такого").is_empty());
+
+        // Renaming onto a taken name asks first, then merges.
+        let story = wiki
+            .tags
+            .iter()
+            .find(|t| t.name == "Сюжет")
+            .unwrap()
+            .id
+            .clone();
+        wiki.rename_tag(&story, "локация", false);
+        settle(&mut wiki, &mut fake);
+        assert_eq!(wiki.tag_taken, Some((story.clone(), "локация".to_owned())));
+        wiki.rename_tag(&story, "локация", true);
+        settle(&mut wiki, &mut fake);
+        assert!(wiki.tag_taken.is_none());
+        let place = wiki.tags.iter().find(|t| t.name == "Локация").unwrap();
+        assert_eq!(place.page_count, 4);
+        assert_eq!(wiki.tags.len(), 4);
+
+        // Deleting takes it off the open page too.
+        let id = place.id.clone();
+        wiki.delete_tag(&id);
+        settle(&mut wiki, &mut fake);
+        let names: Vec<&str> = wiki.pages[&quests]
+            .tags
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, ["Мирта"]);
+        assert_eq!(wiki.tags.len(), 3);
+    }
+
+    #[test]
+    fn pages_are_made_from_templates() {
+        use crate::i18n::Lang;
+        use crate::wiki::templates::Builtin;
+        let mut fake = Fake::new("c");
+        let mut wiki = Wiki::new("c");
+        wiki.ensure_loaded();
+        settle(&mut wiki, &mut fake);
+        assert_eq!(wiki.templates.len(), 1);
+
+        // A built-in one.
+        let blocks = Builtin::Npc.blocks(Lang::Ru);
+        wiki.create(
+            None,
+            Start::Content {
+                icon: Builtin::Npc.icon().into(),
+                content: doc::to_json(&blocks),
+            },
+        );
+        settle(&mut wiki, &mut fake);
+        let npc = wiki.take_opened().pop().unwrap();
+        assert_eq!(wiki.pages[&npc].icon, "🧑");
+        assert_eq!(wiki.pages[&npc].blocks, blocks);
+
+        // One of the GM's, saved from a page with its unsaved edits.
+        let p = wiki.pages.get_mut(&npc).unwrap();
+        p.title = "Трактирщик".into();
+        p.blocks = vec![Node::new(Block::Paragraph("Шрам над бровью".into()))];
+        wiki.edited(&npc);
+        wiki.save_template(&npc, "Без названия");
+        settle(&mut wiki, &mut fake);
+        assert!(wiki.all_saved());
+        let t = wiki
+            .templates
+            .iter()
+            .find(|t| t.name == "Трактирщик")
+            .unwrap()
+            .clone();
+        assert_eq!(t.icon, "🧑");
+        wiki.create(None, Start::Template(t.id.clone()));
+        settle(&mut wiki, &mut fake);
+        let copy = wiki.take_opened().pop().unwrap();
+        assert_eq!(wiki.pages[&copy].title, "");
+        assert_eq!(
+            doc::plain_text(&wiki.pages[&copy].blocks),
+            "Шрам над бровью"
+        );
+
+        wiki.rename_template(&t.id, "Хозяин");
+        settle(&mut wiki, &mut fake);
+        assert!(wiki.templates.iter().any(|x| x.name == "Хозяин"));
+        wiki.delete_template(&t.id);
+        settle(&mut wiki, &mut fake);
+        assert_eq!(wiki.templates.len(), 1);
     }
 }

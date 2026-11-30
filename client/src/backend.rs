@@ -487,6 +487,7 @@ mod tests {
         let campaigns = host.api.campaigns().unwrap();
         assert_eq!(campaigns.len(), 1);
         assert_eq!(campaigns[0].id, created.id);
+        wiki_through_the_server(&host, &created.id);
 
         match host_game(&dirs, &mut host, &created.id) {
             Ok(hosting) => join_and_end(&dirs, &mut host, &hosting),
@@ -498,6 +499,116 @@ mod tests {
         drop(host);
 
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Built-in templates pass the server's checks; tags and the GM's
+    /// templates go there and back.
+    fn wiki_through_the_server(host: &Host, campaign_id: &str) {
+        use crate::i18n::Lang;
+        use crate::wiki::doc;
+        use crate::wiki::net::{Call, Reply, Start, perform};
+        use crate::wiki::templates::Builtin;
+        let cid = campaign_id.to_owned();
+        let mut page = None;
+        for t in Builtin::ALL {
+            for lang in [Lang::Ru, Lang::En] {
+                let replies = perform(
+                    &host.api,
+                    Call::Create {
+                        campaign_id: cid.clone(),
+                        parent_id: None,
+                        start: Start::Content {
+                            icon: t.icon().into(),
+                            content: doc::to_json(&t.blocks(lang)),
+                        },
+                    },
+                );
+                let Some(Reply::Created(p)) = replies.first() else {
+                    panic!("{t:?} {lang:?}: {replies:?}");
+                };
+                assert_eq!(doc::from_json(&p.content).unwrap(), t.blocks(lang));
+                page = Some(p.id.clone());
+            }
+        }
+        let page = page.unwrap();
+        let replies = perform(
+            &host.api,
+            Call::SetTags {
+                campaign_id: cid.clone(),
+                page_id: page.clone(),
+                names: vec!["Нежить".into(), " нежить ".into(), "Склеп".into()],
+            },
+        );
+        let Some(Reply::Tagged { tags, .. }) = replies.first() else {
+            panic!("{replies:?}");
+        };
+        assert_eq!(tags.len(), 2);
+        let Some(Reply::Loaded { tags, .. }) = replies.last() else {
+            panic!("{replies:?}");
+        };
+        let crypt = tags.iter().find(|t| t.name == "Склеп").unwrap().id.clone();
+        let replies = perform(
+            &host.api,
+            Call::RenameTag {
+                campaign_id: cid.clone(),
+                tag_id: crypt.clone(),
+                name: "НЕЖИТЬ".into(),
+                merge: false,
+            },
+        );
+        assert!(
+            matches!(&replies[..], [Reply::TagTaken { .. }]),
+            "{replies:?}"
+        );
+        let replies = perform(
+            &host.api,
+            Call::RenameTag {
+                campaign_id: cid.clone(),
+                tag_id: crypt,
+                name: "НЕЖИТЬ".into(),
+                merge: true,
+            },
+        );
+        let Some(Reply::Loaded { tags, .. }) = replies.last() else {
+            panic!("{replies:?}");
+        };
+        assert_eq!(tags.len(), 1);
+        let replies = perform(
+            &host.api,
+            Call::Search {
+                campaign_id: cid.clone(),
+                query: String::new(),
+                tag_id: Some(tags[0].id.clone()),
+                seq: 1,
+            },
+        );
+        assert!(
+            matches!(&replies[..], [Reply::Found { hits, .. }] if hits.len() == 1 && hits[0].id == page),
+            "{replies:?}"
+        );
+        let replies = perform(
+            &host.api,
+            Call::SaveTemplate {
+                campaign_id: cid.clone(),
+                page_id: page,
+                name: "Квест на нежить".into(),
+            },
+        );
+        let Some(Reply::Loaded { templates, .. }) = replies.last() else {
+            panic!("{replies:?}");
+        };
+        let replies = perform(
+            &host.api,
+            Call::Create {
+                campaign_id: cid,
+                parent_id: None,
+                start: Start::Template(templates[0].id.clone()),
+            },
+        );
+        assert!(
+            matches!(replies.first(), Some(Reply::Created(p)) if p.icon == "📜"),
+            "{replies:?}"
+        );
     }
 
     fn join_and_end(dirs: &DataDirs, host: &mut Host, hosting: &Hosting) {
