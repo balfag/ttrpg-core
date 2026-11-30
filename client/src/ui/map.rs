@@ -16,7 +16,7 @@ use crate::theme::color;
 use crate::ui::canvas::Camera;
 use crate::ui::files::{Picked, Picker};
 use crate::ui::play::{Link, LiveState};
-use crate::ui::screens::Tool;
+use crate::ui::screens::{Mode, Tool};
 use crate::ui::sheet::caption;
 use crate::ui::tools::{self, parse_hex};
 use crate::ui::widgets;
@@ -54,6 +54,8 @@ pub struct MapView {
     pub tracker: crate::ui::combat::TrackerView,
     /// A drawing or template picked with the Select tool, to remove it.
     picked_drawing: Option<String>,
+    /// A wall or door picked in the builder, to remove it.
+    picked_wall: Option<String>,
     /// Scene id, the stored grid offset and the one in the fields.
     grid_offset: Option<(String, [f32; 2], [f32; 2])>,
     /// What the right-click menu is about.
@@ -74,6 +76,8 @@ struct Menu {
     /// World point under the pointer.
     at: Pos2,
     token: Option<String>,
+    /// A wall or door under the pointer, for the GM.
+    wall: Option<String>,
     confirm_delete: bool,
 }
 
@@ -136,8 +140,11 @@ pub fn show(
     free: Rect,
     gm: bool,
     tool: Tool,
+    mode: Mode,
 ) {
     finish_uploads(lang, state);
+    let building = gm && mode == Mode::Build;
+    view.tools.notes = building;
     if gm {
         take_dropped(ui, view, state);
     }
@@ -195,10 +202,12 @@ pub fn show(
 
     // Tokens first: a press on a token starts its drag, not a pan.
     let select = tool == Tool::Select;
+    // A right click that ends a wall opens no menu.
+    let chaining = view.tools.chaining();
     if hand {
         view.drag = None;
     } else if select {
-        tokens_input(ui, view, state, &response, rect, &scene, gm);
+        tokens_input(ui, lang, view, state, &response, rect, &scene, gm, mode);
     } else {
         view.drag = None;
         tools::input(
@@ -214,21 +223,38 @@ pub fn show(
         );
     }
     camera_input(ui, view, &response, rect, select || hand);
-    context_menu(ui, lang, view, state, &response, rect, free, &scene, gm);
+    if !chaining {
+        context_menu(
+            ui,
+            lang,
+            view,
+            state,
+            &response,
+            (rect, free),
+            &scene,
+            gm,
+            mode,
+        );
+    }
     view.centre = view.camera.to_world(rect, free.center());
     draw_scene(ui, &painter, view, state, rect, &scene);
-    tools::draw_drawings(&painter, view.camera, rect, &scene);
+    tools::draw_drawings(&painter, view.camera, rect, &scene, building);
+    let picked = view.picked_wall.as_deref().filter(|_| building);
+    crate::ui::walls::draw(&painter, view.camera, rect, &scene, mode, gm, picked);
     let rev = state.map.fog_rev;
-    tools::draw_fog(
-        ui,
-        &painter,
-        &mut view.tools,
-        view.camera,
-        rect,
-        &scene,
-        rev,
-        gm,
-    );
+    // The builder shows the whole map, without the fog.
+    if !building {
+        tools::draw_fog(
+            ui,
+            &painter,
+            &mut view.tools,
+            view.camera,
+            rect,
+            &scene,
+            rev,
+            gm,
+        );
+    }
     draw_tokens(ui, &painter, view, state, (rect, free), &scene, gm);
     tools::draw_overlay(
         ui,
@@ -241,21 +267,43 @@ pub fn show(
         &scene,
         tool,
     );
+    crate::ui::walls::overlay(
+        &painter,
+        &view.tools,
+        view.camera,
+        rect,
+        tool,
+        response.hovered() && !hand,
+    );
     tools::text_entry(ui, lang, &mut view.tools, state, view.camera, rect, &scene);
 
     if select {
         picked_drawing(ui, lang, view, state, rect, &scene);
+        picked_wall(ui, lang, view, state, rect, &scene);
     } else {
         view.picked_drawing = None;
+        view.picked_wall = None;
+    }
+    let mut top = free.top();
+    if building {
+        top = builder_card(ui, lang, view, state, free, &scene).bottom();
     }
     if gm && let Some(token) = view.selected.as_ref().and_then(|id| scene.token(id)) {
         let token = token.clone();
-        token_panel(ui, lang, view, state, free, free.top(), &token);
+        token_panel(ui, lang, view, state, free, top, &token);
     }
     pick_picture(ui, lang, view, state);
 }
 
 impl MapView {
+    /// Forgets the picked token, drawing and wall.
+    pub fn unpick(&mut self) {
+        self.selected = None;
+        self.picked_drawing = None;
+        self.picked_wall = None;
+        self.menu = None;
+    }
+
     /// Whether the picture picker is open.
     pub fn picking(&self) -> bool {
         self.picker.is_some()
@@ -340,11 +388,12 @@ fn context_menu(
     view: &mut MapView,
     state: &mut LiveState,
     response: &egui::Response,
-    rect: Rect,
-    free: Rect,
+    (rect, free): (Rect, Rect),
     scene: &Scene,
     gm: bool,
+    mode: Mode,
 ) {
+    let building = gm && mode == Mode::Build;
     if response.secondary_clicked()
         && let Some(p) = ui.input(|i| i.pointer.interact_pos())
     {
@@ -353,9 +402,20 @@ fn context_menu(
         if gm && token.is_some() {
             view.selected.clone_from(&token);
         }
+        // In play the GM reaches the doors; in the builder every wall.
+        let slop = crate::ui::walls::HIT_SLOP / view.camera.zoom;
+        let wall = if gm && token.is_none() {
+            crate::ui::walls::wall_at(scene, at, slop, !building).map(|w| w.id.clone())
+        } else {
+            None
+        };
+        if building {
+            view.picked_wall.clone_from(&wall);
+        }
         view.menu = Some(Menu {
             at,
             token,
+            wall,
             confirm_delete: false,
         });
     }
@@ -474,6 +534,14 @@ fn context_menu(
             }
             ui.separator();
         }
+        if let Some(w) = menu
+            .wall
+            .as_ref()
+            .and_then(|id| scene.walls.iter().find(|w| &w.id == id))
+        {
+            wall_menu(ui, lang, state, scene, w, building, &mut close);
+            ui.separator();
+        }
         if ui
             .add_enabled(online, egui::Button::new(tr(lang, Key::MenuPingHere)))
             .clicked()
@@ -547,6 +615,63 @@ fn context_menu(
     if close {
         view.menu = None;
     }
+}
+
+/// What the GM can do with a wall or door: open, close and lock a door,
+/// and in the builder turn a wall into a door and back, or remove it.
+fn wall_menu(
+    ui: &mut Ui,
+    lang: Lang,
+    state: &mut LiveState,
+    scene: &Scene,
+    w: &crate::map::Wall,
+    building: bool,
+    close: &mut bool,
+) {
+    let online = state.link == Link::Online;
+    let title = if w.is_door() {
+        Key::MapDoor
+    } else {
+        Key::MapWall
+    };
+    ui.label(
+        RichText::new(tr(lang, title))
+            .small()
+            .color(color::TEXT_MUTED),
+    );
+    ui.add_enabled_ui(online, |ui| {
+        let mut set = |ui: &mut Ui, key: Key, door: &str| {
+            if ui.button(tr(lang, key)).clicked() {
+                state.live.set_door(&w.id, door);
+                *close = true;
+            }
+        };
+        match w.door.as_str() {
+            "closed" => {
+                set(ui, Key::MenuOpenDoor, "open");
+                set(ui, Key::MenuLockDoor, "locked");
+            }
+            "open" => set(ui, Key::MenuCloseDoor, "closed"),
+            "locked" => set(ui, Key::MenuUnlockDoor, "closed"),
+            _ => {}
+        }
+        if building {
+            if w.is_door() {
+                set(ui, Key::MenuMakeWall, "none");
+            } else {
+                set(ui, Key::MenuMakeDoor, "closed");
+            }
+            if ui
+                .button(RichText::new(tr(lang, Key::MenuDelete)).color(color::DANGER))
+                .clicked()
+            {
+                state
+                    .live
+                    .delete_walls(&scene.id, std::slice::from_ref(&w.id));
+                *close = true;
+            }
+        }
+    });
 }
 
 /// A token's name for the head of its menu.
@@ -664,15 +789,20 @@ fn token_at<'a>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tokens_input(
     ui: &Ui,
+    lang: Lang,
     view: &mut MapView,
     state: &mut LiveState,
     response: &egui::Response,
     rect: Rect,
     scene: &Scene,
     gm: bool,
+    mode: Mode,
 ) {
+    let building = gm && mode == Mode::Build;
+    let slop = crate::ui::walls::HIT_SLOP / view.camera.zoom;
     let online = state.link == Link::Online;
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let world = pointer.map(|p| view.camera.to_world(rect, p));
@@ -729,21 +859,85 @@ fn tokens_input(
             since: Instant::now(),
         });
     }
+    // In play a door under the pointer can be opened.
+    let door = world
+        .filter(|w| !building && response.hovered() && token_at(view, state, scene, *w).is_none())
+        .and_then(|w| crate::ui::walls::wall_at(scene, w, slop, true))
+        .cloned();
+    if door.is_some() && view.drag.is_none() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if response.clicked()
         && let Some(world) = world
     {
         let token = token_at(view, state, scene, world).map(|t| t.id.clone());
-        // A click beside the tokens picks a drawing or template one may remove.
-        view.picked_drawing = if token.is_none() {
-            let slop = 8.0 / view.camera.zoom;
-            let me = state.me.as_ref();
-            tools::drawing_at(scene, world, slop, |d| tools::erasable(d, me, gm))
-                .map(|d| d.id.clone())
-        } else {
-            None
-        };
+        view.picked_wall = None;
+        view.picked_drawing = None;
+        if token.is_none() {
+            if let Some(d) = &door {
+                if online {
+                    crate::ui::walls::use_door(lang, state, d);
+                }
+            } else if let Some(w) =
+                crate::ui::walls::wall_at(scene, world, slop, false).filter(|_| building)
+            {
+                view.picked_wall = Some(w.id.clone());
+            } else {
+                // A drawing or template one may remove: notes in the builder.
+                let me = state.me.as_ref();
+                view.picked_drawing =
+                    tools::drawing_at(scene, world, slop, |d| view.tools.may_erase(d, me, gm))
+                        .map(|d| d.id.clone());
+            }
+        }
         view.selected = token.filter(|_| gm);
         view.confirm_delete = false;
+    }
+}
+
+/// The wall or door picked in the builder: Delete or a button removes it.
+fn picked_wall(
+    ui: &mut Ui,
+    lang: Lang,
+    view: &mut MapView,
+    state: &mut LiveState,
+    rect: Rect,
+    scene: &Scene,
+) {
+    let Some(w) = view
+        .picked_wall
+        .as_ref()
+        .and_then(|id| scene.walls.iter().find(|w| &w.id == id))
+    else {
+        view.picked_wall = None;
+        return;
+    };
+    let id = w.id.clone();
+    let a = view.camera.to_screen(rect, w.a());
+    let b = view.camera.to_screen(rect, w.b());
+    let typing = ui.ctx().memory(|m| m.focused().is_some());
+    let mut remove = !typing
+        && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace));
+    egui::Area::new(egui::Id::unique("picked_wall"))
+        .order(egui::Order::Middle)
+        .fixed_pos(pos2(a.x.max(b.x) + 10.0, a.y.min(b.y) - 10.0))
+        .show(ui.ctx(), |ui| {
+            if ui
+                .add_enabled(
+                    state.link == Link::Online,
+                    egui::Button::new(tr(lang, Key::MapRemoveWall)),
+                )
+                .on_hover_text(tr(lang, Key::MapRemoveDrawingHint))
+                .clicked()
+            {
+                remove = true;
+            }
+        });
+    if remove && state.link == Link::Online {
+        state
+            .live
+            .delete_walls(&scene.id, std::slice::from_ref(&id));
+        view.picked_wall = None;
     }
 }
 
@@ -1140,6 +1334,46 @@ pub fn scenes(ui: &mut Ui, lang: Lang, view: &mut MapView, state: &mut LiveState
                 None => view.scene_name.reset(),
             }
         }
+        if state.map.showing_active() {
+            ui.label(
+                RichText::new(tr(lang, Key::MapPlayersSee))
+                    .small()
+                    .color(color::SUCCESS),
+            );
+        } else if ui
+            .add_enabled(online, widgets::primary_button(tr(lang, Key::MapShow)))
+            .clicked()
+        {
+            state.live.activate_scene(&scene.id);
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr(lang, Key::MapBuildHint))
+                    .small()
+                    .color(color::TEXT_MUTED),
+            )
+            .wrap(),
+        );
+    })(ui);
+}
+
+/// The builder's card of the scene shown: its grid and background.
+fn builder_card(
+    ui: &mut Ui,
+    lang: Lang,
+    view: &mut MapView,
+    state: &mut LiveState,
+    free: Rect,
+    scene: &Scene,
+) -> Rect {
+    let online = state.link == Link::Online;
+    let top_left = pos2(
+        free.left() + crate::theme::size::GUTTER,
+        free.top() + crate::theme::size::GUTTER,
+    );
+    floating(ui, "map_builder", top_left, |ui| {
+        ui.label(caption(tr(lang, Key::MapThisScene)));
+        ui.label(RichText::new(&scene.name).strong().color(color::TEXT));
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr(lang, Key::MapCell)).color(color::TEXT_MUTED));
             let stored = scene.grid.size_px;
@@ -1213,18 +1447,6 @@ pub fn scenes(ui: &mut Ui, lang: Lang, view: &mut MapView, state: &mut LiveState
                 }
             }
         });
-        if state.map.showing_active() {
-            ui.label(
-                RichText::new(tr(lang, Key::MapPlayersSee))
-                    .small()
-                    .color(color::SUCCESS),
-            );
-        } else if ui
-            .add_enabled(online, widgets::primary_button(tr(lang, Key::MapShow)))
-            .clicked()
-        {
-            state.live.activate_scene(&scene.id);
-        }
         if ui
             .add_enabled(
                 online && state.images.can_upload(),
@@ -1245,7 +1467,7 @@ pub fn scenes(ui: &mut Ui, lang: Lang, view: &mut MapView, state: &mut LiveState
             tr(lang, Key::MapDropBackground)
         };
         ui.add(egui::Label::new(RichText::new(hint).small().color(color::TEXT_MUTED)).wrap());
-    })(ui);
+    })
 }
 
 /// The GM's selected token: name, size, visibility, delete.
@@ -1467,6 +1689,7 @@ mod tests {
             tokens: Vec::new(),
             fog: Default::default(),
             drawings: Vec::new(),
+            walls: Vec::new(),
         }
     }
 

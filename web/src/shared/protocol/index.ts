@@ -34,6 +34,11 @@ export const MessageType = {
   DrawingDelete: 'drawing.delete',
   DrawingChanged: 'drawing.changed',
   DrawingRemoved: 'drawing.removed',
+  WallCreate: 'wall.create',
+  WallUpdate: 'wall.update',
+  WallDelete: 'wall.delete',
+  WallsChanged: 'walls.changed',
+  WallsRemoved: 'walls.removed',
   PingPlace: 'ping.place',
   PingShown: 'ping.shown',
   RulerUpdate: 'ruler.update',
@@ -189,6 +194,17 @@ export type Drawing = DrawingContent & {
   sceneId: string
   color: string
   authorPlayerId: string
+  /** play is seen by everyone on the scene, gm is a note of the GM; absent means play. */
+  layer?: DrawingLayer
+}
+export type DrawingLayer = 'play' | 'gm'
+export type DoorState = 'none' | 'closed' | 'open' | 'locked'
+/** Wall is a wall segment of a scene, c is x1, y1, x2, y2; a door unless door is none. */
+export interface Wall {
+  id: string
+  sceneId: string
+  c: [number, number, number, number]
+  door: DoorState
 }
 /** SceneView is a scene as the client sees it. */
 export interface SceneView {
@@ -203,9 +219,11 @@ export interface SceneView {
   tokens: Token[]
   /** All the drawings of the scene, by id. */
   drawings: Drawing[]
+  /** The walls and doors of the scene. */
+  walls: Wall[]
 }
-/** SceneInfo is a scene without its tokens and drawings: scene.changed has neither, the client keeps its own. */
-export type SceneInfo = Omit<SceneView, 'tokens' | 'drawings'>
+/** SceneInfo is a scene without its tokens, drawings and walls: scene.changed has none, the client keeps its own. */
+export type SceneInfo = Omit<SceneView, 'tokens' | 'drawings' | 'walls'>
 export interface SceneListItem {
   id: string
   name: string
@@ -358,6 +376,17 @@ export type TokenDraggingMessage = {
 }
 export type DrawingChangedMessage = { t: 'drawing.changed'; seq: number; d: { drawing: Drawing } }
 export type DrawingRemovedMessage = { t: 'drawing.removed'; seq: number; d: { drawingId: string } }
+export type WallsChangedMessage = {
+  t: 'walls.changed'
+  seq: number
+  d: { sceneId: string; walls: Wall[] }
+}
+export type WallsRemovedMessage = {
+  t: 'walls.removed'
+  seq: number
+  d: { sceneId: string; wallIds: string[] }
+}
+export type WallCreateAckMessage = { t: 'ack'; re: string; d: { wallIds: string[] } }
 export type DrawingCreateAckMessage = { t: 'ack'; re: string; d: { drawingId: string } }
 /** PingShownMessage is transient: it has no seq. focus asks the client to move the camera. */
 export type PingShownMessage = {
@@ -605,7 +634,22 @@ export function isDrawing(v: unknown): v is Drawing {
     typeof v.color === 'string' &&
     colorPattern.test(v.color) &&
     typeof v.authorPlayerId === 'string' &&
+    (v.layer === undefined || v.layer === 'play' || v.layer === 'gm') &&
     isDrawingData(v.kind, v.data)
+  )
+}
+
+const doorStates: readonly unknown[] = ['none', 'closed', 'open', 'locked']
+
+export function isWall(v: unknown): v is Wall {
+  return (
+    isObject(v) &&
+    typeof v.id === 'string' &&
+    typeof v.sceneId === 'string' &&
+    Array.isArray(v.c) &&
+    v.c.length === 4 &&
+    v.c.every((n) => typeof n === 'number' && Number.isFinite(n)) &&
+    doorStates.includes(v.door)
   )
 }
 
@@ -622,7 +666,9 @@ function isSceneView(v: unknown): v is SceneView {
     Array.isArray(v.tokens) &&
     v.tokens.every(isToken) &&
     Array.isArray(v.drawings) &&
-    v.drawings.every(isDrawing)
+    v.drawings.every(isDrawing) &&
+    Array.isArray(v.walls) &&
+    v.walls.every(isWall)
   )
 }
 
@@ -932,6 +978,41 @@ export function isDrawingRemoved(v: unknown): v is DrawingRemovedMessage {
     isInteger(v.seq, 1) &&
     isObject(v.d) &&
     typeof v.d.drawingId === 'string'
+  )
+}
+
+export function isWallsChanged(v: unknown): v is WallsChangedMessage {
+  return (
+    isObject(v) &&
+    v.t === MessageType.WallsChanged &&
+    isInteger(v.seq, 1) &&
+    isObject(v.d) &&
+    typeof v.d.sceneId === 'string' &&
+    Array.isArray(v.d.walls) &&
+    v.d.walls.every(isWall)
+  )
+}
+
+export function isWallsRemoved(v: unknown): v is WallsRemovedMessage {
+  return (
+    isObject(v) &&
+    v.t === MessageType.WallsRemoved &&
+    isInteger(v.seq, 1) &&
+    isObject(v.d) &&
+    typeof v.d.sceneId === 'string' &&
+    Array.isArray(v.d.wallIds) &&
+    v.d.wallIds.every((id) => typeof id === 'string')
+  )
+}
+
+export function isWallCreateAck(v: unknown): v is WallCreateAckMessage {
+  return (
+    isObject(v) &&
+    v.t === 'ack' &&
+    typeof v.re === 'string' &&
+    isObject(v.d) &&
+    Array.isArray(v.d.wallIds) &&
+    v.d.wallIds.every((id) => typeof id === 'string')
   )
 }
 

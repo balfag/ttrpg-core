@@ -291,10 +291,45 @@ impl Live {
         self.command("fog.reset", json!({ "sceneId": scene_id }));
     }
 
-    pub fn create_drawing(&mut self, scene_id: &str, kind: &str, data: Value, color: &str) {
+    /// A drawing; with `note` one only the GM sees.
+    pub fn create_drawing(
+        &mut self,
+        scene_id: &str,
+        kind: &str,
+        data: Value,
+        color: &str,
+        note: bool,
+    ) {
+        let mut d = json!({ "sceneId": scene_id, "kind": kind, "data": data, "color": color });
+        if note {
+            d["layer"] = json!("gm");
+        }
+        self.command("drawing.create", d);
+    }
+
+    /// The GM: walls of a scene, each its ends and its door (`none`,
+    /// `closed`, `open` or `locked`).
+    pub fn create_walls(&mut self, scene_id: &str, walls: &[([f32; 4], &str)]) {
+        let walls: Vec<Value> = walls
+            .iter()
+            .map(|(c, door)| json!({ "c": c, "door": door }))
+            .collect();
         self.command(
-            "drawing.create",
-            json!({ "sceneId": scene_id, "kind": kind, "data": data, "color": color }),
+            "wall.create",
+            json!({ "sceneId": scene_id, "walls": walls }),
+        );
+    }
+
+    /// Opens or closes a door; the GM may also lock it or make it a wall.
+    pub fn set_door(&mut self, wall_id: &str, door: &str) {
+        self.command("wall.update", json!({ "wallId": wall_id, "door": door }));
+    }
+
+    /// The GM: removes walls of a scene.
+    pub fn delete_walls(&mut self, scene_id: &str, ids: &[String]) {
+        self.command(
+            "wall.delete",
+            json!({ "sceneId": scene_id, "wallIds": ids }),
         );
     }
 

@@ -115,9 +115,13 @@ pub struct ToolState {
     pub fog_hide: bool,
     /// The fog tool takes circles instead of rectangles.
     pub fog_circle: bool,
+    /// Drawings and templates are the GM's notes, as in the map builder.
+    pub notes: bool,
     /// Where the drag of the current tool started and where it is now.
-    from: Option<Pos2>,
-    to: Pos2,
+    pub(crate) from: Option<Pos2>,
+    pub(crate) to: Pos2,
+    /// The end of the last wall laid; the next click goes on from here.
+    pub(crate) chain: Option<Pos2>,
     stroke: Vec<Pos2>,
     ruler_sent: Option<Instant>,
     /// A note being typed and where it goes.
@@ -139,8 +143,20 @@ impl ToolState {
     /// Forgets what was half done, as when the scene or the tool changes.
     pub fn reset(&mut self) {
         self.from = None;
+        self.chain = None;
         self.stroke.clear();
         self.text = None;
+    }
+
+    /// Whether walls are being laid one after another.
+    pub fn chaining(&self) -> bool {
+        self.chain.is_some()
+    }
+
+    /// Whether this client may remove `d` with the tools of its mode: in the
+    /// builder the GM's notes, in play the rest.
+    pub fn may_erase(&self, d: &Drawing, me: Option<&String>, gm: bool) -> bool {
+        d.note() == self.notes && erasable(d, me, gm)
     }
 
     fn color(&self) -> &'static str {
@@ -393,6 +409,10 @@ pub fn input(
         tools.reset();
         return;
     }
+    if matches!(tool, Tool::Wall | Tool::Door) {
+        crate::ui::walls::input(ui, tools, state, response, camera, rect, scene, tool);
+        return;
+    }
     let world = |p: Pos2| camera.to_world(rect, p);
     let pointer = ui.input(|i| i.pointer.interact_pos()).map(world);
     let drawing_text = tool == Tool::Draw && tools.draw == DrawKind::Text;
@@ -449,8 +469,9 @@ pub fn input(
             }
             Tool::Draw | Tool::Template if erasing => {
                 let slop = 8.0 / camera.zoom;
-                if let Some(d) = drawing_at(scene, at, slop, |d| erasable(d, state.me.as_ref(), gm))
-                {
+                if let Some(d) = drawing_at(scene, at, slop, |d| {
+                    tools.may_erase(d, state.me.as_ref(), gm)
+                }) {
                     let id = d.id.clone();
                     state.live.delete_drawing(&id);
                 }
@@ -458,7 +479,7 @@ pub fn input(
             Tool::Draw if drawing_text => {
                 // A note being typed goes onto the map before the next one starts.
                 if let Some((was, text)) = tools.text.take() {
-                    place_text(state, scene, tools.color(), was, &text);
+                    place_text(state, scene, tools.color(), tools.notes, was, &text);
                 }
                 tools.text = Some((at, String::new()));
             }
@@ -477,6 +498,7 @@ fn finish(
     to: Pos2,
 ) {
     let color = tools.color();
+    let note = tools.notes;
     let d = to - from;
     match tool {
         Tool::Ruler => state.live.clear_ruler(&scene.id),
@@ -487,9 +509,13 @@ fn finish(
                     .iter()
                     .map(|p| [p.x.round() as i32, p.y.round() as i32])
                     .collect();
-                state
-                    .live
-                    .create_drawing(&scene.id, "freehand", json!({ "points": pts }), color);
+                state.live.create_drawing(
+                    &scene.id,
+                    "freehand",
+                    json!({ "points": pts }),
+                    color,
+                    note,
+                );
             }
             DrawKind::Rect if d.x.abs() >= 1.0 && d.y.abs() >= 1.0 => {
                 let r = Rect::from_two_pos(from, to);
@@ -498,6 +524,7 @@ fn finish(
                     "rect",
                     json!({ "x": r.min.x, "y": r.min.y, "w": r.width(), "h": r.height() }),
                     color,
+                    note,
                 );
             }
             DrawKind::Circle if d.length() >= 1.0 => {
@@ -506,6 +533,7 @@ fn finish(
                     "circle",
                     json!({ "x": from.x, "y": from.y, "r": d.length() }),
                     color,
+                    note,
                 );
             }
             _ => {}
@@ -514,7 +542,7 @@ fn finish(
             let data = template_data(&scene.grid, tools.template, from, to);
             state
                 .live
-                .create_drawing(&scene.id, "template", data, color);
+                .create_drawing(&scene.id, "template", data, color, note);
         }
         Tool::Fog => {
             let shape = fog_shape(tools.fog_circle, from, to);
@@ -545,12 +573,24 @@ fn fog_shape(circle: bool, from: Pos2, to: Pos2) -> Option<Shape> {
     }
 }
 
-/// Drawings and templates, under the tokens.
-pub fn draw_drawings(painter: &egui::Painter, camera: Camera, rect: Rect, scene: &Scene) {
+/// Drawings and templates, under the tokens. Those of the other mode's
+/// layer are faint: notes in play, the rest in the builder.
+pub fn draw_drawings(
+    painter: &egui::Painter,
+    camera: Camera,
+    rect: Rect,
+    scene: &Scene,
+    notes: bool,
+) {
     let to_screen = |p: Pos2| camera.to_screen(rect, p);
     let width = (4.0 * camera.zoom).max(1.5);
     for d in &scene.drawings {
         let c = parse_hex(&d.color).unwrap_or(color::TEXT);
+        let c = if d.note() == notes {
+            c
+        } else {
+            c.gamma_multiply(0.4)
+        };
         let num = |k: &str| d.data.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
         match d.kind.as_str() {
             "freehand" => {
@@ -903,7 +943,7 @@ pub fn text_entry(
     match done {
         Some(true) => {
             let text = text.clone();
-            place_text(state, scene, tools.color(), at, &text);
+            place_text(state, scene, tools.color(), tools.notes, at, &text);
             tools.text = None;
         }
         Some(false) => tools.text = None,
@@ -912,7 +952,7 @@ pub fn text_entry(
 }
 
 /// Puts a typed note on the map, unless it is empty.
-fn place_text(state: &mut LiveState, scene: &Scene, color: &str, at: Pos2, text: &str) {
+fn place_text(state: &mut LiveState, scene: &Scene, color: &str, note: bool, at: Pos2, text: &str) {
     let t = text.trim();
     if t.is_empty() {
         return;
@@ -922,6 +962,7 @@ fn place_text(state: &mut LiveState, scene: &Scene, color: &str, at: Pos2, text:
         "text",
         json!({ "x": at.x.round(), "y": at.y.round(), "text": t, "size": TEXT_SIZE }),
         color,
+        note,
     );
 }
 
@@ -960,6 +1001,9 @@ pub fn options(
                                 ui,
                                 tr(lang, if gm { Key::PingHintGm } else { Key::PingHint }),
                             ),
+                            Tool::Wall | Tool::Door => {
+                                hint(ui, crate::ui::walls::hint(lang, tool));
+                            }
                             Tool::Draw => {
                                 for k in DrawKind::ALL {
                                     if widgets::bar_toggle(ui, tr(lang, k.label()), tools.draw == k)
@@ -970,6 +1014,7 @@ pub fn options(
                                     }
                                 }
                                 swatches(ui, tools);
+                                notes_hint(ui, lang, tools);
                             }
                             Tool::Template => {
                                 for s in TemplateShape::ALL {
@@ -994,6 +1039,7 @@ pub fn options(
                                     tools.erase_template = !tools.erase_template;
                                 }
                                 swatches(ui, tools);
+                                notes_hint(ui, lang, tools);
                             }
                             Tool::Fog => {
                                 let Some((id, enabled, w, h)) = scene.clone() else {
@@ -1070,6 +1116,13 @@ pub fn options(
                     });
                 });
         });
+}
+
+/// In the builder: whom the drawings are for.
+fn notes_hint(ui: &mut Ui, lang: Lang, tools: &ToolState) {
+    if tools.notes {
+        hint(ui, tr(lang, Key::NotesHint));
+    }
 }
 
 fn hint(ui: &mut Ui, text: &str) {
@@ -1220,6 +1273,7 @@ mod tests {
             data,
             color: "#fff".into(),
             author_player_id: None,
+            layer: "play".into(),
         };
         let line = d(
             "freehand",

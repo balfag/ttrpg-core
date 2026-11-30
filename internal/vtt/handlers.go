@@ -11,7 +11,7 @@ import (
 	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
 
-// Register adds the scene.*, token.*, fog.*, drawing.*, combat.*, ping and ruler handlers to hub; roller
+// Register adds the scene.*, token.*, fog.*, drawing.*, wall.*, combat.*, ping and ruler handlers to hub; roller
 // rolls the initiative.
 func Register(hub *ws.Hub, s *Service, roller dice.Roller) {
 	h := &handlers{s: s, roller: roller}
@@ -58,6 +58,9 @@ func Register(hub *ws.Hub, s *Service, roller dice.Roller) {
 		protocol.TypeDrawingCreate: h.drawingCreate,
 		protocol.TypeDrawingUpdate: h.drawingUpdate,
 		protocol.TypeDrawingDelete: h.drawingDelete,
+		protocol.TypeWallCreate:    h.wallCreate,
+		protocol.TypeWallUpdate:    h.wallUpdate,
+		protocol.TypeWallDelete:    h.wallDelete,
 	} {
 		hub.Handle(t, fn, ws.HandlerOptions{})
 	}
@@ -453,15 +456,17 @@ func (h *handlers) fogReset(ctx context.Context, cmd ws.Command, em ws.Emitter) 
 // the scene that was active when it changed.
 func drawingChanged(res DrawingResult) ws.Renderer {
 	d := protocol.DrawingChanged{Drawing: res.Drawing}
+	note := res.Drawing.Layer == "gm"
 	return func(v ws.Viewer) (string, any, bool) {
-		return protocol.TypeDrawingChanged, d, v.IsGM || res.Active
+		return protocol.TypeDrawingChanged, d, v.IsGM || (res.Active && !note)
 	}
 }
 
 func drawingRemoved(res DrawingResult) ws.Renderer {
 	d := protocol.DrawingRef{DrawingID: res.Drawing.ID}
+	note := res.Drawing.Layer == "gm"
 	return func(v ws.Viewer) (string, any, bool) {
-		return protocol.TypeDrawingRemoved, d, v.IsGM || res.Active
+		return protocol.TypeDrawingRemoved, d, v.IsGM || (res.Active && !note)
 	}
 }
 
@@ -587,4 +592,75 @@ func (h *handlers) showRuler(ctx context.Context, cmd ws.Command, em ws.Emitter,
 	}
 	em.Transient(protocol.TypeRulerShown, protocol.RulerShown{PlayerID: cmd.Viewer.PlayerID, SceneID: in.SceneID, Points: in.Points}, to)
 	return nil
+}
+
+// wallsChanged shows the GM every wall change and a player those of the
+// scene that was active when they changed.
+func wallsChanged(res WallsResult) ws.Renderer {
+	d := protocol.WallsChanged{SceneID: res.SceneID, Walls: res.Walls}
+	return func(v ws.Viewer) (string, any, bool) {
+		return protocol.TypeWallsChanged, d, v.IsGM || res.Active
+	}
+}
+
+func wallsRemoved(res WallsResult) ws.Renderer {
+	d := protocol.WallsRemoved{SceneID: res.SceneID, WallIDs: make([]string, 0, len(res.Walls))}
+	for _, w := range res.Walls {
+		d.WallIDs = append(d.WallIDs, w.ID)
+	}
+	return func(v ws.Viewer) (string, any, bool) {
+		return protocol.TypeWallsRemoved, d, v.IsGM || res.Active
+	}
+}
+
+func (h *handlers) wallCreate(ctx context.Context, cmd ws.Command, em ws.Emitter) (any, error) {
+	if err := gmOnly(cmd); err != nil {
+		return nil, err
+	}
+	var in protocol.WallCreate
+	if err := decode(cmd, &in); err != nil {
+		return nil, err
+	}
+	res, err := h.s.CreateWalls(ctx, cmd.CampaignID, in)
+	if err != nil {
+		return nil, commandError(err)
+	}
+	em.Emit(wallsChanged(res))
+	ack := protocol.WallCreateAck{WallIDs: make([]string, 0, len(res.Walls))}
+	for _, w := range res.Walls {
+		ack.WallIDs = append(ack.WallIDs, w.ID)
+	}
+	return ack, nil
+}
+
+func (h *handlers) wallUpdate(ctx context.Context, cmd ws.Command, em ws.Emitter) (any, error) {
+	if err := needPlayer(cmd); err != nil {
+		return nil, err
+	}
+	var in protocol.WallUpdate
+	if err := decode(cmd, &in); err != nil {
+		return nil, err
+	}
+	res, err := h.s.UpdateWall(ctx, cmd.CampaignID, cmd.Viewer, in)
+	if err != nil {
+		return nil, commandError(err)
+	}
+	em.Emit(wallsChanged(res))
+	return nil, nil
+}
+
+func (h *handlers) wallDelete(ctx context.Context, cmd ws.Command, em ws.Emitter) (any, error) {
+	if err := gmOnly(cmd); err != nil {
+		return nil, err
+	}
+	var in protocol.WallDelete
+	if err := decode(cmd, &in); err != nil {
+		return nil, err
+	}
+	res, err := h.s.DeleteWalls(ctx, cmd.CampaignID, in)
+	if err != nil {
+		return nil, commandError(err)
+	}
+	em.Emit(wallsRemoved(res))
+	return nil, nil
 }

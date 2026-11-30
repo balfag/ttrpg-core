@@ -80,5 +80,14 @@ func visibleTokens(all []protocol.Token, v ws.Viewer, s sceneState) []protocol.T
 // sees it. It copies the scene, so the original stays whole for other viewers.
 func sceneFor(scene protocol.SceneView, v ws.Viewer, s sceneState) protocol.SceneView {
 	scene.Tokens = visibleTokens(scene.Tokens, v, s)
+	if !v.IsGM {
+		drawings := make([]protocol.Drawing, 0, len(scene.Drawings))
+		for _, d := range scene.Drawings {
+			if d.Layer != "gm" {
+				drawings = append(drawings, d)
+			}
+		}
+		scene.Drawings = drawings
+	}
 	return scene
 }

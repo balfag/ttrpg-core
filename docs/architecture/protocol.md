@@ -420,7 +420,13 @@
 
 `Drawing`:
 ```jsonc
-{ "id": "01J…", "sceneId": "01J…", "kind": "freehand", "data": {…}, "color": "#c9a34e", "authorPlayerId": "01J…" }
+{ "id": "01J…", "sceneId": "01J…", "kind": "freehand", "data": {…}, "color": "#c9a34e", "authorPlayerId": "01J…", "layer": "play" }
+```
+`layer`: `play` — виден всем на сцене; `gm` — заметка мастера, игроку не отдаётся ни в снапшоте, ни в событиях (вместо события он получает `sync.noop`).
+
+`Wall` (в `SceneView.walls`, всем на сцене):
+```jsonc
+{ "id": "01J…", "sceneId": "01J…", "c": [140, 0, 210, 0], "door": "closed" } // x1, y1, x2, y2; door: none | closed | open | locked
 ```
 `data` по `kind` (координаты — конечные числа в пределах ±100000):
 
@@ -492,11 +498,21 @@
 
 | Команда | Кто | Данные | Событие |
 |---------|-----|--------|---------|
-| `drawing.create` | любой участник | `{ "sceneId", "kind", "data", "color" }` → `ack { "drawingId" }` | `drawing.changed` |
+| `drawing.create` | любой участник | `{ "sceneId", "kind", "data", "color", "layer"? }` → `ack { "drawingId" }` (`layer: "gm"` — только мастер, иначе `forbidden`) | `drawing.changed` |
 | `drawing.update` | автор или мастер | `{ "drawingId", "data"?, "color"? }` | `drawing.changed` |
 | `drawing.delete` | автор или мастер | `{ "drawingId" }` | `drawing.removed` |
 
 Рисунки — это слой `drawings`: видны всем на сцене; игроку — только на активной (команда игрока по неактивной сцене — `forbidden`). Размер `data` в JSON — до 16 КиБ, точек в `freehand` — до 2000, текст — до 500 символов.
+
+### Стены и двери
+
+| Команда | Кто | Данные | Событие |
+|---------|-----|--------|---------|
+| `wall.create` | мастер | `{ "sceneId", "walls": [{ "c": [x1,y1,x2,y2], "door"? }] }` (1–500 стен, `door` по умолчанию `none`) → `ack { "wallIds" }` в том же порядке | `walls.changed { "sceneId", "walls" }` |
+| `wall.update` | мастер; игрок — см. ниже | `{ "wallId", "c"?, "door"? }` | `walls.changed` |
+| `wall.delete` | мастер | `{ "sceneId", "wallIds" }` (1–500, без повторов; все должны быть стенами этой сцены, иначе `not_found` и ничего не удаляется) | `walls.removed { "sceneId", "wallIds" }` |
+
+Игрок может только открыть или закрыть дверь (`door`: `open` \| `closed`) на активной сцене, если она не заперта и рядом стоит его фишка: расстояние от центра фишки до отрезка двери — не больше половины фишки плюс 1,5 клетки. Остальное — `forbidden`. Концы стены — конечные числа в пределах ±100000 и не совпадают; на сцене — до 5000 стен. События — мастеру всегда, игрокам — для активной сцены.
 
 ### Пинг и линейка (преходящие)
 

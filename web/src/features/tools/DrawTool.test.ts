@@ -29,6 +29,7 @@ const scene: SceneView = {
   fog: { enabled: false, ops: [] },
   tokens: [],
   drawings: [],
+  walls: [],
 }
 
 function setup(draw: Partial<DrawOptions> = {}, template: Partial<TemplateOptions> = {}) {

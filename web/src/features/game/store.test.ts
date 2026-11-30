@@ -189,6 +189,7 @@ describe('game store', () => {
       fog: { enabled: false, ops: [] },
       tokens: [token],
       drawings: [],
+      walls: [],
     }
     const list: SceneListItem[] = [
       { id: 's1', name: 'Tavern', sort: 0 },

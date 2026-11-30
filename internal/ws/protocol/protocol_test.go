@@ -51,6 +51,7 @@ func examples(t *testing.T) map[string]Envelope {
 		Fog:        Fog{Enabled: false, Ops: []FogOp{}},
 		Tokens:     []Token{},
 		Drawings:   []Drawing{},
+		Walls:      []Wall{},
 	}
 	goblinImage := &AssetRef{AssetID: "01J00000000000000000000AS2", URL: "/assets/01J00000000000000000000AS2"}
 	goblin := Token{
@@ -76,19 +77,21 @@ func examples(t *testing.T) map[string]Envelope {
 	ring := Drawing{
 		ID: "01J00000000000000000000DR1", SceneID: "01J00000000000000000000SC2", Kind: "template",
 		Data:  json.RawMessage(`{"shape":"cone","x":350,"y":210.5,"size":15,"direction":45}`),
-		Color: "#e53935", AuthorPlayerID: "01J00000000000000000000PL2",
+		Color: "#e53935", AuthorPlayerID: "01J00000000000000000000PL2", Layer: "play",
 	}
 	label := Drawing{
 		ID: "01J00000000000000000000DR2", SceneID: "01J00000000000000000000SC2", Kind: "text",
 		Data:  json.RawMessage(`{"x":120,"y":80,"text":"Ловушка","size":24}`),
-		Color: "#c9a34e", AuthorPlayerID: "01J00000000000000000000PL1",
+		Color: "#c9a34e", AuthorPlayerID: "01J00000000000000000000PL1", Layer: "gm",
 	}
+	door := Wall{ID: "01J00000000000000000000WL1", SceneID: "01J00000000000000000000SC2", C: [4]float64{140, 70, 210, 70}, Door: "closed"}
 	crypt := SceneView{
 		ID: "01J00000000000000000000SC2", Name: "Склеп", Width: 2800, Height: 2100, Grid: hexGrid,
 		Background: nil,
 		Fog:        Fog{Enabled: true, Ops: cryptOps},
 		Tokens:     []Token{goblin},
 		Drawings:   []Drawing{ring, label},
+		Walls:      []Wall{door},
 	}
 	tavernForPlayer := tavern
 	tavernForPlayer.Tokens = []Token{goblinForPlayer}
@@ -296,7 +299,18 @@ func examples(t *testing.T) map[string]Envelope {
 		"drawing_create_command_template": with(mustNew(t, TypeDrawingCreate, DrawingCreate{
 			SceneID: crypt.ID, Kind: "template", Data: json.RawMessage(`{"shape":"cone","x":350,"y":210.5,"size":15,"direction":45}`), Color: "#e53935",
 		}), func(e *Envelope) { e.ID = "c-29" }),
-		"drawing_changed":      with(mustNew(t, TypeDrawingChanged, DrawingChanged{Drawing: ring}), func(e *Envelope) { e.Seq = 33 }),
+		"drawing_changed": with(mustNew(t, TypeDrawingChanged, DrawingChanged{Drawing: ring}), func(e *Envelope) { e.Seq = 33 }),
+		"drawing_create_command_note": with(mustNew(t, TypeDrawingCreate, DrawingCreate{
+			SceneID: crypt.ID, Kind: "text", Data: json.RawMessage(`{"x":120,"y":80,"text":"Ловушка","size":24}`), Color: "#c9a34e", Layer: "gm",
+		}), func(e *Envelope) { e.ID = "c-30" }),
+		"wall_create_command": with(mustNew(t, TypeWallCreate, WallCreate{
+			SceneID: crypt.ID, Walls: []WallNew{{C: [4]float64{0, 0, 140, 70}}, {C: [4]float64{140, 70, 210, 70}, Door: "closed"}},
+		}), func(e *Envelope) { e.ID = "c-31" }),
+		"wall_create_ack":      with(mustNew(t, TypeAck, WallCreateAck{WallIDs: []string{"01J00000000000000000000WL0", door.ID}}), func(e *Envelope) { e.Re = "c-31" }),
+		"wall_update_command":  with(mustNew(t, TypeWallUpdate, WallUpdate{WallID: door.ID, Door: strPtr("open")}), func(e *Envelope) { e.ID = "c-32" }),
+		"wall_delete_command":  with(mustNew(t, TypeWallDelete, WallDelete{SceneID: crypt.ID, WallIDs: []string{door.ID}}), func(e *Envelope) { e.ID = "c-33" }),
+		"walls_changed":        with(mustNew(t, TypeWallsChanged, WallsChanged{SceneID: crypt.ID, Walls: []Wall{door}}), func(e *Envelope) { e.Seq = 35 }),
+		"walls_removed":        with(mustNew(t, TypeWallsRemoved, WallsRemoved{SceneID: crypt.ID, WallIDs: []string{door.ID}}), func(e *Envelope) { e.Seq = 36 }),
 		"drawing_removed":      with(mustNew(t, TypeDrawingRemoved, DrawingRef{DrawingID: ring.ID}), func(e *Envelope) { e.Seq = 34 }),
 		"ping_place_command":   mustNew(t, TypePingPlace, PingPlace{SceneID: crypt.ID, X: 640, Y: 480.5, Focus: true}),
 		"ping_shown":           mustNew(t, TypePingShown, PingShown{PlayerID: "01J00000000000000000000PL1", SceneID: crypt.ID, X: 640, Y: 480.5, Focus: true}),
@@ -369,6 +383,8 @@ func TestGolden(t *testing.T) {
 					data = &SceneViewAck{}
 				case "chat_history_ack":
 					data = &ChatHistoryAck{}
+				case "wall_create_ack":
+					data = &WallCreateAck{}
 				default:
 					data = &HelloAck{}
 				}
@@ -418,6 +434,16 @@ func TestGolden(t *testing.T) {
 				data = &DrawingChanged{}
 			case TypeDrawingRemoved, TypeDrawingDelete:
 				data = &DrawingRef{}
+			case TypeWallCreate:
+				data = &WallCreate{}
+			case TypeWallUpdate:
+				data = &WallUpdate{}
+			case TypeWallDelete:
+				data = &WallDelete{}
+			case TypeWallsChanged:
+				data = &WallsChanged{}
+			case TypeWallsRemoved:
+				data = &WallsRemoved{}
 			case TypePingPlace:
 				data = &PingPlace{}
 			case TypePingShown:

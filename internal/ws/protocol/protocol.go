@@ -197,7 +197,8 @@ type SceneView struct {
 	Background *AssetRef `json:"background"` // null: no background
 	Fog        Fog       `json:"fog"`
 	Tokens     []Token   `json:"tokens"`   // visible to the viewer, by z then id; never null
-	Drawings   []Drawing `json:"drawings"` // all of the scene, by id; never null
+	Drawings   []Drawing `json:"drawings"` // those the viewer sees, by id; never null
+	Walls      []Wall    `json:"walls"`    // all of the scene, by id; never null
 }
 
 // SceneInfo is a scene without its tokens and drawings: the data of scene.changed.
@@ -510,14 +511,17 @@ type Drawing struct {
 	Data           json.RawMessage `json:"data"` // validated, stored and sent as given
 	Color          string          `json:"color"`
 	AuthorPlayerID string          `json:"authorPlayerId"`
+	Layer          string          `json:"layer"` // play | gm: a note only the GM sees
 }
 
-// DrawingCreate is the data of drawing.create.
+// DrawingCreate is the data of drawing.create. Layer is play when absent;
+// only the GM may draw on gm.
 type DrawingCreate struct {
 	SceneID string          `json:"sceneId"`
 	Kind    string          `json:"kind"`
 	Data    json.RawMessage `json:"data"`
 	Color   string          `json:"color"`
+	Layer   string          `json:"layer,omitempty"`
 }
 
 // DrawingCreateAck is the data of the ack to drawing.create.
@@ -540,6 +544,66 @@ type DrawingRef struct {
 // DrawingChanged is the data of drawing.changed.
 type DrawingChanged struct {
 	Drawing Drawing `json:"drawing"`
+}
+
+// Message types of the walls and doors of a scene.
+const (
+	TypeWallCreate   = "wall.create"
+	TypeWallUpdate   = "wall.update"
+	TypeWallDelete   = "wall.delete"
+	TypeWallsChanged = "walls.changed"
+	TypeWallsRemoved = "walls.removed"
+)
+
+// Wall is a straight piece of wall of a scene; a door when Door is not none.
+type Wall struct {
+	ID      string     `json:"id"`
+	SceneID string     `json:"sceneId"`
+	C       [4]float64 `json:"c"`    // x1, y1, x2, y2 in scene pixels
+	Door    string     `json:"door"` // none | closed | open | locked
+}
+
+// WallNew is one wall of wall.create.
+type WallNew struct {
+	C    [4]float64 `json:"c"`
+	Door string     `json:"door,omitempty"` // none when absent
+}
+
+// WallCreate is the data of wall.create.
+type WallCreate struct {
+	SceneID string    `json:"sceneId"`
+	Walls   []WallNew `json:"walls"`
+}
+
+// WallCreateAck is the data of the ack to wall.create, in the order given.
+type WallCreateAck struct {
+	WallIDs []string `json:"wallIds"`
+}
+
+// WallUpdate is the data of wall.update; absent fields stay. A player may
+// only open or close an unlocked door next to a token of theirs.
+type WallUpdate struct {
+	WallID string      `json:"wallId"`
+	C      *[4]float64 `json:"c,omitempty"`
+	Door   *string     `json:"door,omitempty"`
+}
+
+// WallDelete is the data of wall.delete.
+type WallDelete struct {
+	SceneID string   `json:"sceneId"`
+	WallIDs []string `json:"wallIds"`
+}
+
+// WallsChanged is the data of walls.changed: walls added or changed.
+type WallsChanged struct {
+	SceneID string `json:"sceneId"`
+	Walls   []Wall `json:"walls"`
+}
+
+// WallsRemoved is the data of walls.removed.
+type WallsRemoved struct {
+	SceneID string   `json:"sceneId"`
+	WallIDs []string `json:"wallIds"`
 }
 
 // PingPlace is the data of ping.place; Focus (GM only) moves the cameras.

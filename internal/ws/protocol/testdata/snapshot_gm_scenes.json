@@ -147,7 +147,8 @@
               "direction": 45
             },
             "color": "#e53935",
-            "authorPlayerId": "01J00000000000000000000PL2"
+            "authorPlayerId": "01J00000000000000000000PL2",
+            "layer": "play"
           },
           {
             "id": "01J00000000000000000000DR2",
@@ -160,7 +161,21 @@
               "size": 24
             },
             "color": "#c9a34e",
-            "authorPlayerId": "01J00000000000000000000PL1"
+            "authorPlayerId": "01J00000000000000000000PL1",
+            "layer": "gm"
+          }
+        ],
+        "walls": [
+          {
+            "id": "01J00000000000000000000WL1",
+            "sceneId": "01J00000000000000000000SC2",
+            "c": [
+              140,
+              70,
+              210,
+              70
+            ],
+            "door": "closed"
           }
         ]
       },

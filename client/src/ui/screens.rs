@@ -266,6 +266,18 @@ pub fn settings(ui: &mut Ui, lang: Lang, data_dir: &std::path::Path) -> Option<L
     chosen
 }
 
+/// What the GM does with a scene: plays it, or builds the map in advance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Play,
+    /// Walls, doors, the background and grid, and notes only the GM sees.
+    Build,
+}
+
+/// Key that switches the GM between playing and building.
+pub const MODE_KEY: egui::Key = egui::Key::B;
+
 /// Tool chosen in the in-game toolbar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -276,17 +288,36 @@ pub enum Tool {
     Draw,
     Template,
     Fog,
+    Wall,
+    Door,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] = [
-        Tool::Select,
-        Tool::Ruler,
-        Tool::Ping,
-        Tool::Draw,
-        Tool::Template,
-        Tool::Fog,
-    ];
+    /// The tools of a mode; players only play, without the fog.
+    pub fn of(mode: Mode, gm: bool) -> Vec<Tool> {
+        match mode {
+            Mode::Build if gm => vec![
+                Tool::Select,
+                Tool::Wall,
+                Tool::Door,
+                Tool::Draw,
+                Tool::Template,
+            ],
+            _ => {
+                let mut tools = vec![
+                    Tool::Select,
+                    Tool::Ruler,
+                    Tool::Ping,
+                    Tool::Draw,
+                    Tool::Template,
+                ];
+                if gm {
+                    tools.push(Tool::Fog);
+                }
+                tools
+            }
+        }
+    }
 
     /// Its key, as in Figma where one fits.
     pub fn hotkey(self) -> egui::Key {
@@ -297,6 +328,8 @@ impl Tool {
             Tool::Draw => egui::Key::D,
             Tool::Template => egui::Key::T,
             Tool::Fog => egui::Key::F,
+            Tool::Wall => egui::Key::W,
+            Tool::Door => egui::Key::O,
         }
     }
 
@@ -308,6 +341,17 @@ impl Tool {
             Tool::Draw => Key::ToolDraw,
             Tool::Template => Key::ToolTemplate,
             Tool::Fog => Key::ToolFog,
+            Tool::Wall => Key::ToolWall,
+            Tool::Door => Key::ToolDoor,
+        }
+    }
+}
+
+impl Mode {
+    fn label(self) -> Key {
+        match self {
+            Mode::Play => Key::ModePlay,
+            Mode::Build => Key::ModeBuild,
         }
     }
 }
@@ -318,6 +362,8 @@ pub struct GameView {
     pub canvas: Canvas,
     pub map: crate::ui::map::MapView,
     pub tool: Tool,
+    /// The GM's mode; a player always plays.
+    pub mode: Mode,
 }
 
 /// Canvas filling the main panel with the tool bar floating at the bottom of
@@ -333,18 +379,17 @@ pub fn game(
     live: Option<&mut crate::ui::play::LiveState>,
     gm: bool,
 ) {
-    // The fog is the GM's.
-    let tools: Vec<Tool> = Tool::ALL
-        .into_iter()
-        .filter(|t| gm || *t != Tool::Fog)
-        .collect();
-    if !tools.contains(&view.tool) {
-        view.tool = Tool::Select;
+    if !gm {
+        view.mode = Mode::Play;
     }
-    // Tool keys, and Escape back to Select; not while typing.
-    // An open menu or picker takes the keys itself.
+    // Tool keys, B for the other mode, and Escape back to Select; not
+    // while typing. An open menu or picker takes the keys itself.
     let busy = ui.ctx().memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(ui.ctx());
     if !busy && live.is_some() && !view.map.picking() {
+        if gm && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, MODE_KEY)) {
+            switch_mode(view);
+        }
+        let tools = Tool::of(view.mode, gm);
         let pressed = ui.input_mut(|i| {
             if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
                 return Some(Tool::Select);
@@ -354,7 +399,10 @@ pub fn game(
                 .copied()
                 .find(|t| i.consume_key(egui::Modifiers::NONE, t.hotkey()))
         });
-        if let Some(t) = pressed {
+        if pressed == Some(Tool::Select) && view.map.tools.chaining() {
+            // Escape ends a wall being laid; the tool stays.
+            view.map.tools.reset();
+        } else if let Some(t) = pressed {
             if t == Tool::Select && view.tool == Tool::Select {
                 view.map.selected = None;
             }
@@ -362,10 +410,15 @@ pub fn game(
             view.map.tools.reset();
         }
     }
+    let tools = Tool::of(view.mode, gm);
+    if !tools.contains(&view.tool) {
+        view.tool = Tool::Select;
+    }
     let mut live = live;
     match live.as_deref_mut() {
         Some(state) => {
-            crate::ui::map::show(ui, lang, &mut view.map, state, panel, free, gm, view.tool);
+            let (tool, mode) = (view.tool, view.mode);
+            crate::ui::map::show(ui, lang, &mut view.map, state, panel, free, gm, tool, mode);
         }
         None => {
             view.canvas.show(ui, panel);
@@ -377,28 +430,58 @@ pub fn game(
 
     // Lay the tools out once off-screen to learn their width, then centre the bar.
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let content: f32 = tools
+    let modes: &[Mode] = if gm && live.is_some() {
+        &[Mode::Play, Mode::Build]
+    } else {
+        &[]
+    };
+    let mut labels: Vec<Key> = modes.iter().map(|m| m.label()).collect();
+    labels.extend(tools.iter().map(|t| t.label()));
+    let content: f32 = labels
         .iter()
-        .map(|t| {
+        .map(|k| {
             ui.painter()
-                .layout_no_wrap(tr(lang, t.label()).to_owned(), font.clone(), color::TEXT)
+                .layout_no_wrap(tr(lang, *k).to_owned(), font.clone(), color::TEXT)
                 .size()
                 .x
                 + 20.0
         })
         .sum::<f32>()
-        + 2.0 * (tools.len() as f32 - 1.0)
+        + 2.0 * (labels.len() as f32 - 1.0)
+        + if modes.is_empty() { 0.0 } else { MODE_GAP }
         + 12.0;
-    let width = content.max(size::TOOLBAR_MIN_WIDTH);
-    let bar = Rect::from_center_size(
+    // On whole screen pixels, so the toggles inside are too.
+    let ppp = ui.ctx().pixels_per_point();
+    let pixel = |v: f32| (v * ppp).round() / ppp;
+    let width = pixel(content.max(size::TOOLBAR_MIN_WIDTH));
+    let bar = Rect::from_min_size(
         pos2(
-            free.center().x,
-            free.bottom() - size::GUTTER - size::TOOLBAR_HEIGHT / 2.0,
+            pixel(free.center().x - width / 2.0),
+            pixel(free.bottom() - size::GUTTER - size::TOOLBAR_HEIGHT),
         ),
         vec2(width, size::TOOLBAR_HEIGHT),
     );
     widgets::floating_bar(ui, bar, |ui| {
-        ui.add_space(((width - content) / 2.0).max(0.0));
+        ui.add_space(pixel(((width - content) / 2.0).max(0.0)));
+        for mode in modes {
+            let tip = format!("{} ({})", tr(lang, mode.label()), MODE_KEY.name());
+            if widgets::bar_toggle(ui, tr(lang, mode.label()), view.mode == *mode)
+                .on_hover_text(tip)
+                .clicked()
+                && view.mode != *mode
+            {
+                switch_mode(view);
+            }
+        }
+        if !modes.is_empty() {
+            // A thin line between the modes and the tools.
+            let (r, _) = ui.allocate_exact_size(vec2(MODE_GAP - 4.0, 29.0), egui::Sense::hover());
+            ui.painter().vline(
+                r.center().x,
+                r.y_range().shrink(6.0),
+                egui::Stroke::new(1.0, color::BORDER),
+            );
+        }
         for tool in tools {
             let tip = format!("{} ({})", tr(lang, tool.label()), tool.hotkey().name());
             if widgets::bar_toggle(ui, tr(lang, tool.label()), view.tool == tool)
@@ -419,9 +502,48 @@ pub fn game(
     }
 }
 
+/// Room for the line between the modes and the tools.
+const MODE_GAP: f32 = 13.0;
+
+/// Goes over to the other mode with its Select tool, forgetting what was
+/// half done and picked.
+fn switch_mode(view: &mut GameView) {
+    view.mode = match view.mode {
+        Mode::Play => Mode::Build,
+        Mode::Build => Mode::Play,
+    };
+    view.tool = Tool::Select;
+    view.map.tools.reset();
+    view.map.unpick();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_builder_has_its_own_tools() {
+        let build = Tool::of(Mode::Build, true);
+        assert!(build.contains(&Tool::Wall) && build.contains(&Tool::Door));
+        assert!(!build.contains(&Tool::Fog) && !build.contains(&Tool::Ruler));
+        // Players never build, nor clear the fog.
+        assert_eq!(Tool::of(Mode::Build, false), Tool::of(Mode::Play, false));
+        assert!(!Tool::of(Mode::Play, false).contains(&Tool::Fog));
+        assert!(Tool::of(Mode::Play, true).contains(&Tool::Fog));
+        let mut keys: Vec<_> = [Tool::of(Mode::Play, true), build]
+            .concat()
+            .into_iter()
+            .map(Tool::hotkey)
+            .collect();
+        keys.push(MODE_KEY);
+        keys.sort_by_key(|k| k.name());
+        keys.dedup();
+        assert_eq!(
+            keys.len(),
+            9,
+            "every tool and the mode have keys of their own"
+        );
+    }
 
     #[test]
     fn campaign_names_are_trimmed_and_bounded() {

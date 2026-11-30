@@ -27,6 +27,13 @@ import drawingCreateRect from '../../../../internal/ws/protocol/testdata/drawing
 import drawingCreateTemplate from '../../../../internal/ws/protocol/testdata/drawing_create_command_template.json'
 import drawingCreateText from '../../../../internal/ws/protocol/testdata/drawing_create_command_text.json'
 import drawingRemoved from '../../../../internal/ws/protocol/testdata/drawing_removed.json'
+import drawingCreateNote from '../../../../internal/ws/protocol/testdata/drawing_create_command_note.json'
+import wallCreateAck from '../../../../internal/ws/protocol/testdata/wall_create_ack.json'
+import wallCreateExample from '../../../../internal/ws/protocol/testdata/wall_create_command.json'
+import wallDeleteExample from '../../../../internal/ws/protocol/testdata/wall_delete_command.json'
+import wallUpdateExample from '../../../../internal/ws/protocol/testdata/wall_update_command.json'
+import wallsChanged from '../../../../internal/ws/protocol/testdata/walls_changed.json'
+import wallsRemoved from '../../../../internal/ws/protocol/testdata/walls_removed.json'
 import pingPlaceExample from '../../../../internal/ws/protocol/testdata/ping_place_command.json'
 import pingShown from '../../../../internal/ws/protocol/testdata/ping_shown.json'
 import rulerShown from '../../../../internal/ws/protocol/testdata/ruler_shown.json'
@@ -113,6 +120,9 @@ import {
   isTokenCreateAck,
   isTokenDragging,
   isTokenRemoved,
+  isWallCreateAck,
+  isWallsChanged,
+  isWallsRemoved,
   pingCommand,
   pingPlaceMessage,
   rollRequestCommand,
@@ -154,6 +164,9 @@ describe('server examples pass their guards', () => {
     ['token_dragging', tokenDragging, isTokenDragging],
     ['drawing_changed', drawingChanged, isDrawingChanged],
     ['drawing_removed', drawingRemoved, isDrawingRemoved],
+    ['walls_changed', wallsChanged, isWallsChanged],
+    ['walls_removed', wallsRemoved, isWallsRemoved],
+    ['wall_create_ack', wallCreateAck, isWallCreateAck],
     ['ping_shown', pingShown, isPingShown],
     ['ruler_shown', rulerShown, isRulerShown],
     ['ruler_shown_cleared', rulerShownCleared, isRulerShown],
@@ -190,6 +203,10 @@ describe('server examples pass their guards', () => {
       drawingCreateRect,
       drawingCreateTemplate,
       drawingCreateText,
+      drawingCreateNote,
+      wallCreateExample,
+      wallUpdateExample,
+      wallDeleteExample,
       pingPlaceExample,
       rulerUpdateExample,
       fogSet,
