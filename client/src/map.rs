@@ -81,6 +81,123 @@ pub struct Token {
     pub owners: Vec<String>,
 }
 
+/// A figure of the fog of war, in scene pixels.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Shape {
+    /// `x`, `y` is the top-left corner.
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    Circle {
+        x: f32,
+        y: f32,
+        r: f32,
+    },
+    Polygon {
+        points: Vec<[f32; 2]>,
+    },
+}
+
+impl Shape {
+    /// Whether a point is inside; the edge counts as inside.
+    pub fn contains(&self, p: Pos2) -> bool {
+        match self {
+            Shape::Rect { x, y, w, h } => p.x >= *x && p.x <= x + w && p.y >= *y && p.y <= y + h,
+            Shape::Circle { x, y, r } => (p - pos2(*x, *y)).length_sq() <= r * r,
+            Shape::Polygon { points } => in_polygon(points, p),
+        }
+    }
+
+    /// The smallest rectangle around the figure: min and max corners.
+    pub fn bounds(&self) -> (Pos2, Pos2) {
+        match self {
+            Shape::Rect { x, y, w, h } => (pos2(*x, *y), pos2(x + w, y + h)),
+            Shape::Circle { x, y, r } => (pos2(x - r, y - r), pos2(x + r, y + r)),
+            Shape::Polygon { points } => points.iter().fold(
+                (pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)),
+                |(lo, hi), [x, y]| {
+                    (
+                        pos2(lo.x.min(*x), lo.y.min(*y)),
+                        pos2(hi.x.max(*x), hi.y.max(*y)),
+                    )
+                },
+            ),
+        }
+    }
+}
+
+/// Even-odd rule, like the server.
+pub fn in_polygon(points: &[[f32; 2]], p: Pos2) -> bool {
+    let mut inside = false;
+    let n = points.len();
+    for i in 0..n {
+        let [xi, yi] = points[i];
+        let [xj, yj] = points[(i + n - 1) % n];
+        if (yi > p.y) != (yj > p.y) && p.x < (xj - xi) * (p.y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// One step of the fog: a figure revealed or hidden again.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+pub struct FogOp {
+    /// `reveal` or `hide`.
+    pub op: String,
+    pub shape: Shape,
+}
+
+/// The fog of war of a scene: with it on, everything is hidden except what
+/// the steps, in order, reveal.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Fog {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub ops: Vec<FogOp>,
+}
+
+impl Fog {
+    /// Whether a point is covered: the last step containing it decides.
+    #[cfg(test)]
+    pub fn hides(&self, p: Pos2) -> bool {
+        self.enabled
+            && self
+                .ops
+                .iter()
+                .rev()
+                .find(|o| o.shape.contains(p))
+                .is_none_or(|o| o.op != "reveal")
+    }
+}
+
+/// A drawing or an area template on a scene; `data` depends on `kind`
+/// (`freehand`, `rect`, `circle`, `text`, `template`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Drawing {
+    pub id: String,
+    pub scene_id: String,
+    pub kind: String,
+    pub data: Value,
+    pub color: String,
+    #[serde(default)]
+    pub author_player_id: Option<String>,
+}
+
+/// Someone pointed at the map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ping {
+    pub player_id: String,
+    pub at: Pos2,
+    pub since: Instant,
+}
+
 /// A scene as this client sees it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +211,10 @@ pub struct Scene {
     pub background: Option<AssetRef>,
     #[serde(default)]
     pub tokens: Vec<Token>,
+    #[serde(default)]
+    pub fog: Fog,
+    #[serde(default)]
+    pub drawings: Vec<Drawing>,
 }
 
 impl Scene {
@@ -133,6 +254,26 @@ pub enum MapEvent {
         id: String,
         x: f32,
         y: f32,
+    },
+    /// The fog of a scene changed; a player also gets the tokens they see now.
+    FogChanged {
+        scene_id: String,
+        fog: Fog,
+        tokens: Option<Vec<Token>>,
+    },
+    DrawingChanged(Box<Drawing>),
+    DrawingRemoved(String),
+    PingShown {
+        player_id: String,
+        scene_id: String,
+        at: Pos2,
+        focus: bool,
+    },
+    /// Someone's ruler; empty when they put it away.
+    RulerShown {
+        player_id: String,
+        scene_id: String,
+        points: Vec<Pos2>,
     },
 }
 
@@ -179,6 +320,72 @@ pub fn parse(t: &str, d: Value) -> Option<MapEvent> {
                 y: m.y,
             }
         }
+        "fog.changed" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct F {
+                scene_id: String,
+                fog: Fog,
+                #[serde(default)]
+                tokens: Option<Vec<Token>>,
+            }
+            let f: F = serde_json::from_value(d).ok()?;
+            MapEvent::FogChanged {
+                scene_id: f.scene_id,
+                fog: f.fog,
+                tokens: f.tokens,
+            }
+        }
+        "drawing.changed" => {
+            #[derive(Deserialize)]
+            struct D {
+                drawing: Drawing,
+            }
+            MapEvent::DrawingChanged(Box::new(serde_json::from_value::<D>(d).ok()?.drawing))
+        }
+        "drawing.removed" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct R {
+                drawing_id: String,
+            }
+            MapEvent::DrawingRemoved(serde_json::from_value::<R>(d).ok()?.drawing_id)
+        }
+        "ping.shown" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P {
+                player_id: String,
+                scene_id: String,
+                x: f32,
+                y: f32,
+                #[serde(default)]
+                focus: bool,
+            }
+            let p: P = serde_json::from_value(d).ok()?;
+            MapEvent::PingShown {
+                player_id: p.player_id,
+                scene_id: p.scene_id,
+                at: pos2(p.x, p.y),
+                focus: p.focus,
+            }
+        }
+        "ruler.shown" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct R {
+                player_id: String,
+                scene_id: String,
+                #[serde(default)]
+                points: Vec<[f32; 2]>,
+            }
+            let r: R = serde_json::from_value(d).ok()?;
+            MapEvent::RulerShown {
+                player_id: r.player_id,
+                scene_id: r.scene_id,
+                points: r.points.into_iter().map(|[x, y]| pos2(x, y)).collect(),
+            }
+        }
         _ => return None,
     })
 }
@@ -203,6 +410,14 @@ pub struct Map {
     pub scene: Option<Scene>,
     /// Tokens others are dragging right now: where they are and since when.
     pub dragging: HashMap<String, (Pos2, Instant)>,
+    /// Pings on the scene shown, newest last.
+    pub pings: Vec<Ping>,
+    /// Others' rulers on the scene shown by player id, and when they last moved.
+    pub rulers: HashMap<String, (Vec<Pos2>, Instant)>,
+    /// A GM's ping asking every camera to look there.
+    pub focus: Option<Pos2>,
+    /// Grows with every change of the fog shown, so a picture of it can be cached.
+    pub fog_rev: u64,
 }
 
 impl Map {
@@ -219,14 +434,26 @@ impl Map {
             s.sort();
             s
         });
+        self.cleared();
+    }
+
+    /// Forgets what belonged to the scene shown before.
+    fn cleared(&mut self) {
         self.dragging.clear();
+        self.pings.clear();
+        self.rulers.clear();
+        self.fog_rev += 1;
+    }
+
+    fn showing(&self, scene_id: &str) -> bool {
+        self.scene.as_ref().is_some_and(|s| s.id == scene_id)
     }
 
     /// A whole scene to show (a `scene.view` ack).
     pub fn show(&mut self, mut scene: Scene) {
         scene.sort();
         self.scene = Some(scene);
-        self.dragging.clear();
+        self.cleared();
     }
 
     pub fn apply(&mut self, event: MapEvent) {
@@ -238,8 +465,11 @@ impl Map {
                 }
                 if let Some(cur) = self.scene.as_mut().filter(|c| c.id == s.id) {
                     let tokens = std::mem::take(&mut cur.tokens);
+                    let drawings = std::mem::take(&mut cur.drawings);
                     *cur = *s;
                     cur.tokens = tokens;
+                    cur.drawings = drawings;
+                    self.fog_rev += 1;
                 }
             }
             MapEvent::SceneActivated(s) => {
@@ -267,6 +497,70 @@ impl Map {
                 let known = self.scene.as_ref().is_some_and(|s| s.token(&id).is_some());
                 if known {
                     self.dragging.insert(id, (pos2(x, y), Instant::now()));
+                }
+            }
+            MapEvent::FogChanged {
+                scene_id,
+                fog,
+                tokens,
+            } => {
+                let Some(scene) = self.scene.as_mut().filter(|s| s.id == scene_id) else {
+                    return;
+                };
+                scene.fog = fog;
+                if let Some(tokens) = tokens {
+                    scene.tokens = tokens;
+                    scene.sort();
+                }
+                self.fog_rev += 1;
+            }
+            MapEvent::DrawingChanged(d) => {
+                let Some(scene) = self.scene.as_mut().filter(|s| s.id == d.scene_id) else {
+                    return;
+                };
+                match scene.drawings.iter_mut().find(|x| x.id == d.id) {
+                    Some(x) => *x = *d,
+                    None => scene.drawings.push(*d),
+                }
+            }
+            MapEvent::DrawingRemoved(id) => {
+                if let Some(scene) = &mut self.scene {
+                    scene.drawings.retain(|d| d.id != id);
+                }
+            }
+            MapEvent::PingShown {
+                player_id,
+                scene_id,
+                at,
+                focus,
+            } => {
+                if !self.showing(&scene_id) {
+                    return;
+                }
+                if focus {
+                    self.focus = Some(at);
+                }
+                self.pings.push(Ping {
+                    player_id,
+                    at,
+                    since: Instant::now(),
+                });
+                if self.pings.len() > 20 {
+                    self.pings.remove(0);
+                }
+            }
+            MapEvent::RulerShown {
+                player_id,
+                scene_id,
+                points,
+            } => {
+                if !self.showing(&scene_id) {
+                    return;
+                }
+                if points.is_empty() {
+                    self.rulers.remove(&player_id);
+                } else {
+                    self.rulers.insert(player_id, (points, Instant::now()));
                 }
             }
         }

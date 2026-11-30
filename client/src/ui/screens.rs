@@ -228,11 +228,19 @@ pub enum Tool {
     Ruler,
     Ping,
     Draw,
+    Template,
     Fog,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 5] = [Tool::Select, Tool::Ruler, Tool::Ping, Tool::Draw, Tool::Fog];
+    pub const ALL: [Tool; 6] = [
+        Tool::Select,
+        Tool::Ruler,
+        Tool::Ping,
+        Tool::Draw,
+        Tool::Template,
+        Tool::Fog,
+    ];
 
     fn label(self) -> Key {
         match self {
@@ -240,6 +248,7 @@ impl Tool {
             Tool::Ruler => Key::ToolRuler,
             Tool::Ping => Key::ToolPing,
             Tool::Draw => Key::ToolDraw,
+            Tool::Template => Key::ToolTemplate,
             Tool::Fog => Key::ToolFog,
         }
     }
@@ -266,8 +275,19 @@ pub fn game(
     live: Option<&mut crate::ui::play::LiveState>,
     gm: bool,
 ) {
-    match live {
-        Some(state) => crate::ui::map::show(ui, lang, &mut view.map, state, panel, free, gm),
+    // The fog is the GM's.
+    let tools: Vec<Tool> = Tool::ALL
+        .into_iter()
+        .filter(|t| gm || *t != Tool::Fog)
+        .collect();
+    if !tools.contains(&view.tool) {
+        view.tool = Tool::Select;
+    }
+    let mut live = live;
+    match live.as_deref_mut() {
+        Some(state) => {
+            crate::ui::map::show(ui, lang, &mut view.map, state, panel, free, gm, view.tool);
+        }
         None => {
             view.canvas.show(ui, panel);
             if gm {
@@ -278,7 +298,7 @@ pub fn game(
 
     // Lay the tools out once off-screen to learn their width, then centre the bar.
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let content: f32 = Tool::ALL
+    let content: f32 = tools
         .iter()
         .map(|t| {
             ui.painter()
@@ -288,7 +308,7 @@ pub fn game(
                 + 20.0
         })
         .sum::<f32>()
-        + 2.0 * (Tool::ALL.len() as f32 - 1.0)
+        + 2.0 * (tools.len() as f32 - 1.0)
         + 12.0;
     let width = content.max(size::TOOLBAR_MIN_WIDTH);
     let bar = Rect::from_center_size(
@@ -300,12 +320,20 @@ pub fn game(
     );
     widgets::floating_bar(ui, bar, |ui| {
         ui.add_space(((width - content) / 2.0).max(0.0));
-        for tool in Tool::ALL {
+        for tool in tools {
             if widgets::bar_toggle(ui, tr(lang, tool.label()), view.tool == tool).clicked() {
                 view.tool = tool;
+                view.map.tools.reset();
             }
         }
     });
+    if let Some(state) = live
+        && view.tool != Tool::Select
+        && state.map.scene.is_some()
+    {
+        let above = pos2(bar.center().x, bar.top() - 8.0);
+        crate::ui::tools::options(ui, lang, &mut view.map.tools, state, view.tool, above, gm);
+    }
 }
 
 #[cfg(test)]

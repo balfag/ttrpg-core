@@ -949,6 +949,18 @@ fn preview_live(gm: bool) -> LiveState {
             { "id": "t3", "sceneId": "s1", "x": 840, "y": 280, "w": 2, "h": 2, "z": 3,
               "name": "Огр", "owners": [], "hidden": gm },
         ],
+        "fog": { "enabled": true, "ops": [
+            { "op": "reveal", "shape": { "type": "rect", "x": 140, "y": 140, "w": 630, "h": 490 } },
+            { "op": "reveal", "shape": { "type": "circle", "x": 840, "y": 300, "r": 150 } },
+        ] },
+        "drawings": [
+            { "id": "d1", "sceneId": "s1", "kind": "template", "color": "#e5484d",
+              "data": { "shape": "cone", "x": 420, "y": 315, "size": 15, "direction": 20 } },
+            { "id": "d2", "sceneId": "s1", "kind": "freehand", "color": "#f59e0b",
+              "data": { "points": [[220, 520], [300, 560], [380, 540], [460, 580], [560, 560]] } },
+            { "id": "d3", "sceneId": "s1", "kind": "text", "color": "#ededed",
+              "data": { "x": 230, "y": 160, "text": "Стойка трактирщика", "size": 28 } },
+        ],
     });
     let scene = crate::map::parse_view(serde_json::json!({ "scene": scene }));
     let scenes = if gm {
@@ -968,6 +980,13 @@ fn preview_live(gm: bool) -> LiveState {
         Vec::new()
     };
     state.map.loaded(Some("s1".into()), scenes, scene);
+    state.map.rulers.insert(
+        "p2".into(),
+        (
+            vec![egui::pos2(525.0, 385.0), egui::pos2(735.0, 245.0)],
+            std::time::Instant::now(),
+        ),
+    );
     state
 }
 

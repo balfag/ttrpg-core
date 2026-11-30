@@ -1072,6 +1072,83 @@ mod tests {
             gm.map.showing_active() && me.map.scene.as_ref().is_some_and(|s| s.name == "Подвал")
         });
 
+        // Fog: a guard in the dark is gone for the player until revealed.
+        let cellar_scene = gm.map.scene.clone().unwrap();
+        gm.live.create_token(
+            &cellar,
+            crate::ui::map::character_token(&cellar_scene, egui::pos2(100.0, 100.0), "Страж", None),
+        );
+        until("guard", &mut gm, &mut me, &|_, me| {
+            me.map.scene.as_ref().unwrap().tokens.len() == 1
+        });
+        gm.live.set_fog(&cellar, true);
+        until("fog on", &mut gm, &mut me, &|_, me| {
+            let s = me.map.scene.as_ref().unwrap();
+            s.fog.enabled && s.tokens.is_empty()
+        });
+        gm.live.fog_shape(
+            &cellar,
+            true,
+            &crate::map::Shape::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 210.0,
+                h: 210.0,
+            },
+        );
+        until("revealed", &mut gm, &mut me, &|gm, me| {
+            gm.map.scene.as_ref().unwrap().fog.ops.len() == 1
+                && me.map.scene.as_ref().unwrap().tokens.len() == 1
+        });
+
+        // Drawings: the player's own can go, the GM's cannot.
+        me.live.create_drawing(
+            &cellar,
+            "freehand",
+            serde_json::json!({ "points": [[10, 10], [60, 40]] }),
+            crate::ui::tools::PALETTE[1],
+        );
+        let template = crate::ui::tools::template_data(
+            &cellar_scene.grid,
+            crate::ui::tools::TemplateShape::Cone,
+            egui::pos2(105.0, 105.0),
+            egui::pos2(315.0, 105.0),
+        );
+        gm.live
+            .create_drawing(&cellar, "template", template, crate::ui::tools::PALETTE[2]);
+        until("drawings", &mut gm, &mut me, &|gm, me| {
+            gm.map.scene.as_ref().unwrap().drawings.len() == 2
+                && me.map.scene.as_ref().unwrap().drawings.len() == 2
+        });
+        let drawings = me.map.scene.as_ref().unwrap().drawings.clone();
+        let mine = drawings.iter().find(|d| d.kind == "freehand").unwrap();
+        let theirs = drawings.iter().find(|d| d.kind == "template").unwrap();
+        assert_eq!(theirs.data["size"], 15.0);
+        me.notice = None;
+        me.live.delete_drawing(&theirs.id);
+        until("refused erase", &mut gm, &mut me, &|_, me| {
+            me.notice.is_some()
+        });
+        me.live.delete_drawing(&mine.id);
+        until("erased", &mut gm, &mut me, &|gm, me| {
+            gm.map.scene.as_ref().unwrap().drawings.len() == 1
+                && me.map.scene.as_ref().unwrap().drawings.len() == 1
+        });
+
+        // A ruler and pings reach the others; the GM's focus moves cameras.
+        me.live.ruler(&cellar, &[[35.0, 35.0], [175.0, 105.0]]);
+        until("ruler", &mut gm, &mut me, &|gm, _| {
+            gm.map.rulers.contains_key(&my_id)
+        });
+        me.live.clear_ruler(&cellar);
+        until("ruler gone", &mut gm, &mut me, &|gm, _| {
+            gm.map.rulers.is_empty()
+        });
+        gm.live.ping(&cellar, 140.0, 70.0, true);
+        until("ping", &mut gm, &mut me, &|_, me| {
+            me.map.focus == Some(egui::pos2(140.0, 70.0)) && !me.map.pings.is_empty()
+        });
+
         drop(me);
         drop(gm);
         drop(backend);
