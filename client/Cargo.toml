@@ -29,6 +29,8 @@ toml = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.11"
 png = { version = "0.18", optional = true }
+# Map pictures: backgrounds and token images.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
 [profile.release]
