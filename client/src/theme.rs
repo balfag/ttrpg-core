@@ -75,6 +75,8 @@ pub fn button_font() -> FontId {
 /// Applies fonts and visuals to the context.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
+    // Ctrl+= and Ctrl+- zoom the map, not the whole window.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (

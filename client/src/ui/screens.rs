@@ -288,6 +288,18 @@ impl Tool {
         Tool::Fog,
     ];
 
+    /// Its key, as in Figma where one fits.
+    pub fn hotkey(self) -> egui::Key {
+        match self {
+            Tool::Select => egui::Key::V,
+            Tool::Ruler => egui::Key::R,
+            Tool::Ping => egui::Key::P,
+            Tool::Draw => egui::Key::D,
+            Tool::Template => egui::Key::T,
+            Tool::Fog => egui::Key::F,
+        }
+    }
+
     fn label(self) -> Key {
         match self {
             Tool::Select => Key::ToolSelect,
@@ -329,6 +341,27 @@ pub fn game(
     if !tools.contains(&view.tool) {
         view.tool = Tool::Select;
     }
+    // Tool keys, and Escape back to Select; not while typing.
+    // An open menu or picker takes the keys itself.
+    let busy = ui.ctx().memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(ui.ctx());
+    if !busy && live.is_some() && !view.map.picking() {
+        let pressed = ui.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                return Some(Tool::Select);
+            }
+            tools
+                .iter()
+                .copied()
+                .find(|t| i.consume_key(egui::Modifiers::NONE, t.hotkey()))
+        });
+        if let Some(t) = pressed {
+            if t == Tool::Select && view.tool == Tool::Select {
+                view.map.selected = None;
+            }
+            view.tool = t;
+            view.map.tools.reset();
+        }
+    }
     let mut live = live;
     match live.as_deref_mut() {
         Some(state) => {
@@ -367,7 +400,11 @@ pub fn game(
     widgets::floating_bar(ui, bar, |ui| {
         ui.add_space(((width - content) / 2.0).max(0.0));
         for tool in tools {
-            if widgets::bar_toggle(ui, tr(lang, tool.label()), view.tool == tool).clicked() {
+            let tip = format!("{} ({})", tr(lang, tool.label()), tool.hotkey().name());
+            if widgets::bar_toggle(ui, tr(lang, tool.label()), view.tool == tool)
+                .on_hover_text(tip)
+                .clicked()
+            {
                 view.tool = tool;
                 view.map.tools.reset();
             }

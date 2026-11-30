@@ -530,6 +530,14 @@ impl App {
                                     out: Default::default(),
                                 };
                                 self.gm_space.show(ui, lang, &mut panels);
+                                // The map's menu asked for a character's sheet.
+                                if let Some(id) = panels.game.map.open_sheet.take() {
+                                    if let Some(l) = panels.live.as_deref_mut() {
+                                        l.roster.selected = Some(id.clone());
+                                    }
+                                    panels.table.roster.selected = Some(id);
+                                    self.gm_space.open(Panel::Characters);
+                                }
                                 Some(panels.out)
                             }
                             None => {
@@ -577,6 +585,10 @@ impl App {
                                 state,
                             };
                             self.play_space.show(ui, lang, &mut panels);
+                            if let Some(id) = self.play_view.map.open_sheet.take() {
+                                state.roster.selected = Some(id);
+                                self.play_space.open(Panel::Characters);
+                            }
                         }
                     }
                     Screen::Game | Screen::Wiki | Screen::Play => self.screen = Screen::Campaigns,

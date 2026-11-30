@@ -1,6 +1,7 @@
 pub mod canvas;
 pub mod chrome;
 pub mod combat;
+pub mod files;
 pub mod map;
 pub mod panels;
 pub mod play;

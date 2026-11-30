@@ -14,6 +14,7 @@ use crate::images::Purpose;
 use crate::map::{Grid, Scene, Token};
 use crate::theme::color;
 use crate::ui::canvas::Camera;
+use crate::ui::files::{Picked, Picker};
 use crate::ui::play::{Link, LiveState};
 use crate::ui::screens::Tool;
 use crate::ui::sheet::caption;
@@ -53,6 +54,25 @@ pub struct MapView {
     pub tracker: crate::ui::combat::TrackerView,
     /// A drawing or template picked with the Select tool, to remove it.
     picked_drawing: Option<String>,
+    /// Scene id, the stored grid offset and the one in the fields.
+    grid_offset: Option<(String, [f32; 2], [f32; 2])>,
+    /// What the right-click menu is about.
+    menu: Option<Menu>,
+    /// The character whose sheet the map asked to show.
+    pub open_sheet: Option<String>,
+    /// Choosing a picture for a token or the background.
+    picker: Option<(Purpose, Picker)>,
+    /// The folder pictures were last chosen from.
+    last_dir: Option<std::path::PathBuf>,
+}
+
+/// Where the right-click menu was opened.
+#[derive(Debug, Clone)]
+struct Menu {
+    /// World point under the pointer.
+    at: Pos2,
+    token: Option<String>,
+    confirm_delete: bool,
 }
 
 /// A text field bound to one scene or token.
@@ -152,9 +172,26 @@ pub fn show(
         view.camera.origin = at - (free.center() - rect.min) / view.camera.zoom;
     }
 
+    // Space held: the hand pans with the left button, as in Figma.
+    let typing = ui.ctx().memory(|m| m.focused().is_some());
+    let hand = !typing && ui.input(|i| i.key_down(egui::Key::Space));
+    if hand && response.hovered() {
+        let grabbing = response.dragged_by(egui::PointerButton::Primary);
+        ui.ctx().set_cursor_icon(if grabbing {
+            egui::CursorIcon::Grabbing
+        } else {
+            egui::CursorIcon::Grab
+        });
+    }
+    if !typing && !view.picking() && !egui::Popup::is_any_open(ui.ctx()) {
+        keys(ui, view, rect, free, &scene);
+    }
+
     // Tokens first: a press on a token starts its drag, not a pan.
     let select = tool == Tool::Select;
-    if select {
+    if hand {
+        view.drag = None;
+    } else if select {
         tokens_input(ui, view, state, &response, rect, &scene, gm);
     } else {
         view.drag = None;
@@ -170,7 +207,8 @@ pub fn show(
             gm,
         );
     }
-    camera_input(ui, view, &response, rect, select);
+    camera_input(ui, view, &response, rect, select || hand);
+    context_menu(ui, lang, view, state, &response, rect, free, &scene, gm);
     view.centre = view.camera.to_world(rect, free.center());
     draw_scene(ui, &painter, view, state, rect, &scene);
     tools::draw_drawings(&painter, view.camera, rect, &scene);
@@ -207,6 +245,310 @@ pub fn show(
     if gm && let Some(token) = view.selected.as_ref().and_then(|id| scene.token(id)) {
         let token = token.clone();
         token_panel(ui, lang, view, state, free, free.top(), &token);
+    }
+    pick_picture(ui, lang, view, state);
+}
+
+impl MapView {
+    /// Whether the picture picker is open.
+    pub fn picking(&self) -> bool {
+        self.picker.is_some()
+    }
+}
+
+/// Opens the picture picker for a token or the background.
+fn choose_picture(view: &mut MapView, purpose: Purpose) {
+    view.picker = Some((purpose, Picker::new(view.last_dir.clone())));
+}
+
+/// The open picture picker; a chosen file is uploaded.
+fn pick_picture(ui: &Ui, lang: Lang, view: &mut MapView, state: &mut LiveState) {
+    let Some((purpose, picker)) = &mut view.picker else {
+        return;
+    };
+    let Some(picked) = picker.show(ui.ctx(), lang) else {
+        return;
+    };
+    view.last_dir = Some(picker.dir().to_path_buf());
+    if let Picked::File(path) = picked {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        match std::fs::read(&path) {
+            Ok(bytes) if state.images.can_upload() => {
+                state.images.upload(ui.ctx(), purpose.clone(), name, bytes);
+            }
+            Ok(_) => {}
+            Err(e) => state.notice = Some(format!("{} {e}", tr(lang, Key::MapUploadFailed))),
+        }
+    }
+    view.picker = None;
+}
+
+/// How much one zoom step changes the scale.
+const ZOOM_STEP: f32 = 1.25;
+
+/// Figma's view keys: Ctrl+= and Ctrl+- zoom, Shift+0 is 100 %, Shift+1
+/// fits the scene, Shift+2 the selected token.
+fn keys(ui: &Ui, view: &mut MapView, rect: Rect, free: Rect, scene: &Scene) {
+    use egui::{Key as K, Modifiers as M};
+    let (zoom_in, zoom_out, actual, fit_all, fit_one) = ui.input_mut(|i| {
+        (
+            i.consume_key(M::COMMAND, K::Equals) | i.consume_key(M::COMMAND, K::Plus),
+            i.consume_key(M::COMMAND, K::Minus),
+            i.consume_key(M::SHIFT, K::Num0),
+            i.consume_key(M::SHIFT, K::Num1),
+            i.consume_key(M::SHIFT, K::Num2),
+        )
+    });
+    let centre = free.center();
+    if zoom_in {
+        view.camera.zoom_at(rect, centre, ZOOM_STEP);
+    }
+    if zoom_out {
+        view.camera.zoom_at(rect, centre, 1.0 / ZOOM_STEP);
+    }
+    if actual {
+        let factor = 1.0 / view.camera.zoom;
+        view.camera.zoom_at(rect, centre, factor);
+    }
+    if fit_all {
+        fit(&mut view.camera, rect, free, scene);
+    }
+    if fit_one && let Some(t) = view.selected.as_ref().and_then(|id| scene.token(id)) {
+        let cell = scene.grid.size_px as f32;
+        // The token with three cells around it.
+        let size = (t.w.max(t.h) + 6.0) * cell;
+        view.camera.zoom = (free.width().min(free.height()) / size)
+            .clamp(crate::ui::canvas::MIN_ZOOM, crate::ui::canvas::MAX_ZOOM);
+        view.camera.origin = pos2(t.x, t.y) - (free.center() - rect.min) / view.camera.zoom;
+    }
+}
+
+/// The right-click menu: on a token, what can be done with it; elsewhere, a
+/// ping and the view.
+#[allow(clippy::too_many_arguments)]
+fn context_menu(
+    ui: &Ui,
+    lang: Lang,
+    view: &mut MapView,
+    state: &mut LiveState,
+    response: &egui::Response,
+    rect: Rect,
+    free: Rect,
+    scene: &Scene,
+    gm: bool,
+) {
+    if response.secondary_clicked()
+        && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let at = view.camera.to_world(rect, p);
+        let token = token_at(view, state, scene, at).map(|t| t.id.clone());
+        if gm && token.is_some() {
+            view.selected.clone_from(&token);
+        }
+        view.menu = Some(Menu {
+            at,
+            token,
+            confirm_delete: false,
+        });
+    }
+    let online = state.link == Link::Online;
+    let mut close = false;
+    response.context_menu(|ui| {
+        let Some(menu) = view.menu.clone() else {
+            ui.close();
+            return;
+        };
+        ui.set_min_width(220.0);
+        let token = menu.token.as_ref().and_then(|id| scene.token(id)).cloned();
+        if let Some(t) = &token {
+            let mine = state.me.as_ref().is_some_and(|me| t.owners.contains(me));
+            ui.label(
+                RichText::new(token_title(lang, t))
+                    .small()
+                    .color(color::TEXT_MUTED),
+            );
+            if let Some(cid) = &t.character_id
+                && (gm || mine)
+                && ui.button(tr(lang, Key::MenuOpenSheet)).clicked()
+            {
+                view.open_sheet = Some(cid.clone());
+                close = true;
+            }
+            if gm {
+                ui.add_enabled_ui(online, |ui| {
+                    if ui
+                        .add_enabled(
+                            state.images.can_upload(),
+                            egui::Button::new(tr(lang, Key::MapPickImage)),
+                        )
+                        .clicked()
+                    {
+                        choose_picture(
+                            view,
+                            Purpose::Token {
+                                token_id: t.id.clone(),
+                            },
+                        );
+                        close = true;
+                    }
+                    let hide = if t.hidden {
+                        Key::MenuShow
+                    } else {
+                        Key::MenuHide
+                    };
+                    if ui.button(tr(lang, hide)).clicked() {
+                        state
+                            .live
+                            .update_token(&t.id, serde_json::json!({ "hidden": !t.hidden }));
+                        close = true;
+                    }
+                    let lock = if t.locked {
+                        Key::MenuUnlock
+                    } else {
+                        Key::MenuLock
+                    };
+                    if ui.button(tr(lang, lock)).clicked() {
+                        state
+                            .live
+                            .update_token(&t.id, serde_json::json!({ "locked": !t.locked }));
+                        close = true;
+                    }
+                    ui.menu_button(tr(lang, Key::MapSize), |ui| {
+                        for size in SIZES {
+                            let on = t.w == size && t.h == size;
+                            if ui
+                                .add(egui::Button::selectable(on, format!("{size}×{size}")))
+                                .clicked()
+                            {
+                                if !on {
+                                    let resized = Token {
+                                        w: size,
+                                        h: size,
+                                        ..t.clone()
+                                    };
+                                    let at =
+                                        drop_point(&scene.grid, scene, &resized, pos2(t.x, t.y));
+                                    state.live.update_token(
+                                        &t.id,
+                                        serde_json::json!({
+                                            "w": size, "h": size, "x": at.x, "y": at.y
+                                        }),
+                                    );
+                                }
+                                close = true;
+                            }
+                        }
+                    });
+                    let combat = state
+                        .map
+                        .combat()
+                        .filter(|c| c.scene_id == scene.id)
+                        .cloned();
+                    if let Some(c) = combat {
+                        match c.combatants.iter().find(|x| x.token_id == t.id) {
+                            Some(x) => {
+                                if ui.button(tr(lang, Key::MenuRemoveCombat)).clicked() {
+                                    state.live.remove_combatant(&x.id);
+                                    close = true;
+                                }
+                            }
+                            None => {
+                                if ui.button(tr(lang, Key::MenuAddCombat)).clicked() {
+                                    state
+                                        .live
+                                        .add_combatants(&scene.id, std::slice::from_ref(&t.id));
+                                    close = true;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            ui.separator();
+        }
+        if ui
+            .add_enabled(online, egui::Button::new(tr(lang, Key::MenuPingHere)))
+            .clicked()
+        {
+            state.live.ping(&scene.id, menu.at.x, menu.at.y, false);
+            close = true;
+        }
+        if ui
+            .add(egui::Button::new(tr(lang, Key::MenuFit)).shortcut_text("Shift+1"))
+            .clicked()
+        {
+            fit(&mut view.camera, rect, free, scene);
+            close = true;
+        }
+        if ui
+            .add(egui::Button::new(tr(lang, Key::MenuZoom100)).shortcut_text("Shift+0"))
+            .clicked()
+        {
+            let factor = 1.0 / view.camera.zoom;
+            let anchor = view.camera.to_screen(rect, menu.at);
+            view.camera.zoom_at(rect, anchor, factor);
+            close = true;
+        }
+        if gm
+            && token.is_none()
+            && ui
+                .add_enabled(
+                    online && state.images.can_upload(),
+                    egui::Button::new(tr(lang, Key::MapPickBackground)),
+                )
+                .clicked()
+        {
+            choose_picture(
+                view,
+                Purpose::Background {
+                    scene_id: scene.id.clone(),
+                },
+            );
+            close = true;
+        }
+        if gm && let Some(t) = &token {
+            ui.separator();
+            // A second click deletes; the menu stays open between them.
+            let key = if menu.confirm_delete {
+                Key::MenuDeleteConfirm
+            } else {
+                Key::MenuDelete
+            };
+            if ui
+                .add_enabled(
+                    online,
+                    egui::Button::new(RichText::new(tr(lang, key)).color(color::DANGER)),
+                )
+                .clicked()
+            {
+                if menu.confirm_delete {
+                    state.live.delete_token(&t.id);
+                    if view.selected.as_deref() == Some(t.id.as_str()) {
+                        view.selected = None;
+                    }
+                    close = true;
+                } else if let Some(m) = &mut view.menu {
+                    m.confirm_delete = true;
+                }
+            }
+        }
+        if close {
+            ui.close();
+        }
+    });
+    if close {
+        view.menu = None;
+    }
+}
+
+/// A token's name for the head of its menu.
+fn token_title(lang: Lang, t: &Token) -> String {
+    if t.name.trim().is_empty() {
+        tr(lang, Key::MapToken).to_owned()
+    } else {
+        t.name.clone()
     }
 }
 
@@ -830,6 +1172,41 @@ pub fn scenes(ui: &mut Ui, lang: Lang, view: &mut MapView, state: &mut LiveState
                     .update_scene(&scene.id, serde_json::json!({ "grid": grid }));
             }
         });
+        // Moves the grid so its lines fall on the picture's.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr(lang, Key::MapOffset)).color(color::TEXT_MUTED));
+            let stored = [scene.grid.offset_x, scene.grid.offset_y];
+            if view
+                .grid_offset
+                .as_ref()
+                .is_none_or(|(id, seen, _)| *id != scene.id || *seen != stored)
+            {
+                view.grid_offset = Some((scene.id.clone(), stored, stored));
+            }
+            if let Some((_, _, xy)) = &mut view.grid_offset {
+                let max = scene.grid.size_px as f32;
+                let mut done = false;
+                for (v, axis) in xy.iter_mut().zip(["X", "Y"]) {
+                    let drag = ui.add_enabled(
+                        online,
+                        egui::DragValue::new(v)
+                            .range(0.0..=max)
+                            .speed(0.5)
+                            .max_decimals(1)
+                            .prefix(format!("{axis} ")),
+                    );
+                    done |= drag.drag_stopped() || (drag.changed() && !drag.dragged());
+                }
+                if done && *xy != stored {
+                    let mut grid = scene.grid.clone();
+                    grid.offset_x = xy[0];
+                    grid.offset_y = xy[1];
+                    state
+                        .live
+                        .update_scene(&scene.id, serde_json::json!({ "grid": grid }));
+                }
+            }
+        });
         if state.map.showing_active() {
             ui.label(
                 RichText::new(tr(lang, Key::MapPlayersSee))
@@ -841,6 +1218,20 @@ pub fn scenes(ui: &mut Ui, lang: Lang, view: &mut MapView, state: &mut LiveState
             .clicked()
         {
             state.live.activate_scene(&scene.id);
+        }
+        if ui
+            .add_enabled(
+                online && state.images.can_upload(),
+                egui::Button::new(tr(lang, Key::MapPickBackground)),
+            )
+            .clicked()
+        {
+            choose_picture(
+                view,
+                Purpose::Background {
+                    scene_id: scene.id.clone(),
+                },
+            );
         }
         let hint = if state.images.uploading > 0 {
             tr(lang, Key::MapUploading)
@@ -963,6 +1354,20 @@ fn token_panel(
                     .update_token(&token.id, serde_json::json!({ "characterId": id }));
             }
         });
+        if ui
+            .add_enabled(
+                online && state.images.can_upload(),
+                egui::Button::new(tr(lang, Key::MapPickImage)),
+            )
+            .clicked()
+        {
+            choose_picture(
+                view,
+                Purpose::Token {
+                    token_id: token.id.clone(),
+                },
+            );
+        }
         ui.add(
             egui::Label::new(
                 RichText::new(tr(lang, Key::MapDropToken))
@@ -1119,5 +1524,50 @@ mod tests {
             character_token(&scene(), pos2(0.0, 0.0), "Гоблин", None, None)["owners"],
             serde_json::json!([])
         );
+    }
+
+    #[test]
+    fn view_keys_zoom_and_fit_like_figma() {
+        use egui::{Key as K, Modifiers as M};
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let mut scene = scene();
+        let mut t = token(1.0);
+        t.x = 350.0;
+        t.y = 175.0;
+        scene.tokens.push(t);
+        let mut view = MapView::default();
+        let press = |view: &mut MapView, key: K, modifiers: M| {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| keys(ui, view, rect, rect, &scene));
+            out.textures_delta.clear();
+        };
+        press(&mut view, K::Equals, M::COMMAND);
+        assert!((view.camera.zoom - ZOOM_STEP).abs() < 1e-4);
+        press(&mut view, K::Minus, M::COMMAND);
+        press(&mut view, K::Minus, M::COMMAND);
+        assert!((view.camera.zoom - 1.0 / ZOOM_STEP).abs() < 1e-4);
+        press(&mut view, K::Num0, M::SHIFT);
+        assert!((view.camera.zoom - 1.0).abs() < 1e-4);
+        // Fit: the whole 700-wide scene in the 800-wide view, centred.
+        press(&mut view, K::Num1, M::SHIFT);
+        let centre = view.camera.to_world(rect, rect.center());
+        assert!((centre - pos2(350.0, 175.0)).length() < 1.0, "{centre:?}");
+        // The selected token, close up and centred.
+        view.selected = Some("t1".into());
+        press(&mut view, K::Num2, M::SHIFT);
+        assert!(view.camera.zoom > 1.0);
+        let centre = view.camera.to_world(rect, rect.center());
+        assert!((centre - pos2(350.0, 175.0)).length() < 1.0, "{centre:?}");
     }
 }
