@@ -77,6 +77,8 @@ type Database struct {
 	Properties []Property // by position
 	Views      []View     // by position
 	Records    []Record   // live children by position
+	// Refs names what the records' relation and game_link values point to, by "kind:id".
+	Refs map[string]RefInfo
 }
 
 type PropertyPatch struct {
@@ -225,13 +227,11 @@ func listRecords(ctx context.Context, q querier, dbID string) ([]Record, error) 
 
 // Database returns the properties, views and live records of the database pageID.
 func (s *Service) Database(ctx context.Context, pageID string) (Database, error) {
-	if _, err := loadDatabase(ctx, s.db, pageID); err != nil {
+	campaignID, err := loadDatabase(ctx, s.db, pageID)
+	if err != nil {
 		return Database{}, err
 	}
-	var (
-		db  Database
-		err error
-	)
+	var db Database
 	if db.Properties, err = listProperties(ctx, s.db, pageID); err != nil {
 		return Database{}, err
 	}
@@ -239,6 +239,9 @@ func (s *Service) Database(ctx context.Context, pageID string) (Database, error)
 		return Database{}, err
 	}
 	if db.Records, err = listRecords(ctx, s.db, pageID); err != nil {
+		return Database{}, err
+	}
+	if db.Refs, err = propertyRefs(ctx, s.db, campaignID, pageID); err != nil {
 		return Database{}, err
 	}
 	return db, nil
@@ -422,6 +425,10 @@ func (s *Service) AddProperty(ctx context.Context, pageID string, np NewProperty
 	}
 	p, err := insertProperty(ctx, tx, campaignID, pageID, np, n)
 	if err != nil {
+		return Property{}, err
+	}
+	// A new property shows in every view; a view hides it on its own.
+	if err := rewriteViews(ctx, tx, pageID, func(c *viewConfig) { c.Visible = append(c.Visible, p.ID) }); err != nil {
 		return Property{}, err
 	}
 	if err := commit(tx, "add property"); err != nil {

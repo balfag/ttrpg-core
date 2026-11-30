@@ -156,7 +156,7 @@
 
 | Метод и путь | Тело → ответ |
 |--------------|--------------|
-| `GET /api/wiki/databases/{pageId}` | → `{"properties": [Property], "views": [View], "records": [Record]}` |
+| `GET /api/wiki/databases/{pageId}` | → `{"properties": [Property], "views": [View], "records": [Record], "refs": {"<kind>:<id>": {"label", "exists"}}}`; `refs` называет записи, сцены и фишки, на которые указывают значения `relation` и `game_link` |
 | `POST /api/wiki/databases/{pageId}/properties` | `{"name","type","options"}` → `201 Property`; встаёт последним |
 | `PATCH /api/wiki/properties/{id}` | `{"name"?, "options"?, "position"?}` → `Property`; `type` не меняется (`400`) |
 | `DELETE /api/wiki/properties/{id}` | → `204`; значения удаляются из записей, ссылки — из видов |

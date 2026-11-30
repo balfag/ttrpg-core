@@ -151,7 +151,7 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 - `wiki_property.name` — 1–100 символов, уникально в базе; `type` — `text` \| `number` \| `select` \| `multi_select` \| `checkbox` \| `date` \| `url` \| `relation` \| `game_link`; до 30 свойств на базу.
 - `options` по типу: `number` — `{"format":"integer"|"decimal"}`; `select`/`multi_select` — `{"options":[{"id","name","color"}]}` (`color` — `gray` \| `brown` \| `orange` \| `yellow` \| `green` \| `blue` \| `purple` \| `red`); `relation` — `{"targetDatabaseId"}`; остальные — `{}`.
 - `wiki_view.name` — 1–100 символов; `kind` — `table` \| `cards`; 1–10 видов на базу.
-- `config`: `{"filters":[{"propertyId"|"field","op","value"?}], "sorts":[{"propertyId"|"field","dir":"asc"|"desc"}], "visible":["<propertyId>"], "widths":{"<propertyId>|title": px}}`; `field` — `title` \| `createdAt` \| `updatedAt` \| `tags`. Сервер проверяет форму и ссылки на свойства этой базы; при удалении свойства вычищает ссылки на него из видов.
+- `config`: `{"filters":[{"propertyId"|"field","op","value"?}], "sorts":[{"propertyId"|"field","dir":"asc"|"desc"}], "visible":["<propertyId>"], "widths":{"<propertyId>|title": px}}`; `field` — `title` \| `createdAt` \| `updatedAt` \| `tags`. Сервер проверяет форму и ссылки на свойства этой базы; при удалении свойства вычищает ссылки на него из видов, а новое свойство добавляет в `visible` каждого вида.
 
 #### WikiTag / WikiPageTag
 `wiki_tag: id, campaign_id, name, name_key`

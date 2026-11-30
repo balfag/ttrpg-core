@@ -78,6 +78,18 @@ func indexPage(ctx context.Context, q querier, pageID, title string, res doc.Res
 
 // refs returns the current names of the link targets of a page of the campaign.
 func refs(ctx context.Context, q querier, campaignID, pageID string) (map[string]RefInfo, error) {
+	return queryRefs(ctx, q, `l.page_id = ?2`, campaignID, pageID)
+}
+
+// propertyRefs returns the current names of what the property values of the
+// live records of the database dbID point to.
+func propertyRefs(ctx context.Context, q querier, campaignID, dbID string) (map[string]RefInfo, error) {
+	return queryRefs(ctx, q, `l.source = 'property' AND l.page_id IN
+		(SELECT r.id FROM wiki_page r WHERE r.parent_id = ?2 AND r.deleted_at IS NULL)`, campaignID, dbID)
+}
+
+// queryRefs names the targets of the links that match where (?1: the campaign, ?2: arg).
+func queryRefs(ctx context.Context, q querier, where, campaignID, arg string) (map[string]RefInfo, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT DISTINCT l.target_kind, l.target_id,
 		  CASE l.target_kind
@@ -87,7 +99,7 @@ func refs(ctx context.Context, q querier, campaignID, pageID string) (map[string
 		    WHEN 'token' THEN (SELECT t.name FROM token t JOIN scene s ON s.id = t.scene_id
 		                       WHERE t.id = l.target_id AND s.campaign_id = ?1)
 		  END
-		FROM wiki_link l WHERE l.page_id = ?2`, campaignID, pageID)
+		FROM wiki_link l WHERE `+where, campaignID, arg)
 	if err != nil {
 		return nil, fmt.Errorf("list refs: %w", err)
 	}

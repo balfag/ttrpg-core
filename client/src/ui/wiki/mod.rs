@@ -363,13 +363,17 @@ fn database_act(
 ) {
     use database::Act;
     match act {
-        Act::AddProperty(kind) => {
-            let base = database::kind_name(lang, &kind);
+        Act::AddProperty {
+            kind,
+            options,
+            name,
+        } => {
+            let base = name.unwrap_or_else(|| database::kind_name(lang, &kind).to_owned());
             let name = match wiki.databases.get(db_id) {
-                Some(Some(db)) => db.fresh_name(base),
-                _ => base.to_owned(),
+                Some(Some(db)) => db.fresh_name(&base),
+                _ => base,
             };
-            wiki.add_property(db_id, &name, &kind);
+            wiki.add_property(db_id, &name, &kind, options);
         }
         Act::Rename(p, name) => wiki.patch_property(db_id, &p, Some(name), None, None),
         Act::Variants(p, list) => wiki.patch_property(
@@ -390,6 +394,14 @@ fn database_act(
         Act::Open(r) => *open = Some(r),
         Act::DeleteRecord(r) => wiki.delete(&r),
         Act::Invalid => wiki.note(Key::DbInvalid),
+        Act::AddView(kind) => wiki.add_view(db_id, database::view_name(lang, &kind), &kind),
+        Act::RenameView(v, name) => wiki.patch_view(db_id, &v, Some(name), None),
+        Act::DeleteView(v) => wiki.delete_view(db_id, &v),
+        Act::Config(v, cfg) => wiki.patch_view(db_id, &v, None, Some(cfg)),
+        Act::Need(other) => wiki.open_database(&other),
+        Act::Search(key, q) => wiki.ask_mentions(&key, &q),
+        Act::Name(key, label) => wiki.name_ref(db_id, &key, &label),
+        Act::Follow(kind, target) => wiki.follow(&kind, &target),
     }
 }
 
@@ -940,6 +952,18 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
         hint(ui, tr(lang, Key::WikiGone));
         return;
     };
+    // A scene or token search of a link cell, if one is open.
+    let search = wiki
+        .mention
+        .page
+        .as_deref()
+        .filter(|k| k.starts_with("cell:"))
+        .map(|k| (k, wiki.mention.hits.as_slice()));
+    let around = database::Around {
+        databases: &wiki.databases,
+        tree: &wiki.tree,
+        search,
+    };
     let databases = &wiki.databases;
     let mut db_acts = Vec::new();
     // The database a table or a record's values belong to.
@@ -1106,14 +1130,14 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
             if p.kind == "database" {
                 ui.horizontal_top(|ui| {
                     ui.add_space(inset);
-                    ui.vertical(|ui| database::table(ui, lang, id, db, &mut db_acts));
+                    ui.vertical(|ui| database::table(ui, lang, id, db, &around, &mut db_acts));
                 });
             } else {
                 if db.is_some() {
                     ui.horizontal_top(|ui| {
                         ui.add_space(inset);
                         ui.vertical(|ui| {
-                            database::record(ui, lang, id, db, &p.props, &mut db_acts);
+                            database::record(ui, lang, id, db, &p.props, &around, &mut db_acts);
                         });
                     });
                     ui.add_space(12.0);
@@ -1157,6 +1181,14 @@ pub fn page(ui: &mut Ui, lang: Lang, wiki: &mut Wiki, id: &str) {
     }
     if let Some(d) = &db_id {
         wiki.open_database(d);
+        // A link cell's search ends when its picker closes.
+        let searching = db_acts
+            .iter()
+            .any(|a| matches!(a, database::Act::Search(..)));
+        if !searching && let Some(k) = wiki.mention.page.clone().filter(|k| k.starts_with("cell:"))
+        {
+            wiki.end_mentions(Some(&k));
+        }
         for act in db_acts {
             database_act(wiki, lang, d, act, &mut open);
         }
