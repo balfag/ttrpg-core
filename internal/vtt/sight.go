@@ -1,6 +1,8 @@
 package vtt
 
 import (
+	"math"
+
 	"github.com/balfag/ttrpg-core/internal/ws"
 	"github.com/balfag/ttrpg-core/internal/ws/protocol"
 )
@@ -9,16 +11,91 @@ import (
 // part of its size: a token is in sight when its centre or a corner mark is.
 const markSpread = 0.4
 
-// eyes are the centres of the tokens v sees with: their own, not on layer gm.
-func eyes(v ws.Viewer, tokens []protocol.Token) [][2]float64 {
-	var out [][2]float64
+// eye is where a token of the viewer sees from and how far it sees in the
+// dark, in pixels.
+type eye struct {
+	at         [2]float64
+	darkvision float64
+}
+
+// eyes are the tokens v sees with: their own, not on layer gm.
+func eyes(v ws.Viewer, tokens []protocol.Token, cell float64) []eye {
+	var out []eye
 	for _, t := range tokens {
 		if t.Layer != "gm" && owns(t, v) {
-			out = append(out, [2]float64{t.X, t.Y})
+			out = append(out, eye{at: [2]float64{t.X, t.Y}, darkvision: t.Darkvision * cell})
 		}
 	}
 	return out
 }
+
+// lamp is a light where it shines from, its reach in pixels.
+type lamp struct {
+	at    [2]float64
+	reach float64
+}
+
+// lamps are the lights of the scene and the lights tokens carry; a token on
+// layer gm or hidden lights nothing, or it would give itself away.
+func lamps(s sceneState) []lamp {
+	var out []lamp
+	for _, l := range s.Lights {
+		if l.Dim > 0 {
+			out = append(out, lamp{at: [2]float64{l.X, l.Y}, reach: l.Dim * s.Cell})
+		}
+	}
+	for _, t := range s.Tokens {
+		if t.Light.Dim > 0 && t.Layer != "gm" && !t.Hidden {
+			out = append(out, lamp{at: [2]float64{t.X, t.Y}, reach: t.Light.Dim * s.Cell})
+		}
+	}
+	return out
+}
+
+// sees reports whether some eye of v sees one of the points: in sight and, at
+// night, lit or within its darkvision.
+func sees(v ws.Viewer, s sceneState, points [][2]float64) bool {
+	es := eyes(v, s.Tokens, s.Cell)
+	if !s.Fog.Dark {
+		at := make([][2]float64, len(es))
+		for i, e := range es {
+			at[i] = e.at
+		}
+		return inSight(at, points, s.Walls)
+	}
+	ls := lamps(s)
+	for _, p := range points {
+		lit := false
+		litKnown := false
+		for _, e := range es {
+			if !clearLine(e.at, p, s.Walls) {
+				continue
+			}
+			if dist(e.at, p) <= e.darkvision {
+				return true
+			}
+			if !litKnown {
+				lit, litKnown = isLit(p, ls, s.Walls), true
+			}
+			if lit {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isLit reports whether a lamp reaches p with no wall between.
+func isLit(p [2]float64, ls []lamp, walls []protocol.Wall) bool {
+	for _, l := range ls {
+		if dist(l.at, p) <= l.reach && clearLine(l.at, p, walls) {
+			return true
+		}
+	}
+	return false
+}
+
+func dist(a, b [2]float64) float64 { return math.Hypot(a[0]-b[0], a[1]-b[1]) }
 
 // marks are the points of t that may be seen: its centre and four points
 // towards its corners. cell is the size of a cell in pixels.

@@ -83,6 +83,43 @@ pub struct Token {
     /// game system with the character's fields.
     #[serde(default)]
     pub character_id: Option<String>,
+    /// The light it carries, in cells.
+    #[serde(default)]
+    pub light: Glow,
+    /// How far it sees with no light, in cells.
+    #[serde(default)]
+    pub darkvision: f32,
+}
+
+/// How far a light reaches, in cells: bright, then dim up to `dim`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, serde::Serialize)]
+pub struct Glow {
+    #[serde(default)]
+    pub bright: f32,
+    #[serde(default)]
+    pub dim: f32,
+}
+
+/// A light of a scene, placed in the map builder.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Light {
+    pub id: String,
+    pub scene_id: String,
+    /// Where it shines from, in scene pixels.
+    pub x: f32,
+    pub y: f32,
+    /// Radii in cells.
+    #[serde(default)]
+    pub bright: f32,
+    #[serde(default)]
+    pub dim: f32,
+}
+
+impl Light {
+    pub fn at(&self) -> Pos2 {
+        pos2(self.x, self.y)
+    }
 }
 
 /// A participant of a fight, as this client sees it.
@@ -214,6 +251,9 @@ pub struct Fog {
     /// Grows when the GM makes the players forget what they explored.
     #[serde(default)]
     pub epoch: i64,
+    /// With vision: night, players see only what is lit or within darkvision.
+    #[serde(default)]
+    pub dark: bool,
 }
 
 impl Fog {
@@ -313,6 +353,8 @@ pub struct Scene {
     pub drawings: Vec<Drawing>,
     #[serde(default)]
     pub walls: Vec<Wall>,
+    #[serde(default)]
+    pub lights: Vec<Light>,
 }
 
 impl Scene {
@@ -370,6 +412,15 @@ pub enum MapEvent {
         scene_id: String,
         ids: Vec<String>,
     },
+    /// Lights added or changed.
+    LightsChanged {
+        scene_id: String,
+        lights: Vec<Light>,
+    },
+    LightsRemoved {
+        scene_id: String,
+        ids: Vec<String>,
+    },
     PingShown {
         player_id: String,
         scene_id: String,
@@ -418,7 +469,12 @@ pub fn parse(t: &str, d: Value) -> Option<MapEvent> {
     // On a scene with vision a player's list of tokens follows the sight.
     if matches!(
         t,
-        "token.changed" | "token.removed" | "walls.changed" | "walls.removed"
+        "token.changed"
+            | "token.removed"
+            | "walls.changed"
+            | "walls.removed"
+            | "lights.changed"
+            | "lights.removed"
     ) && let Some(seen) = d.get("tokens").cloned()
     {
         let seen: Vec<Token> = serde_json::from_value(seen).ok()?;
@@ -503,6 +559,32 @@ pub fn parse(t: &str, d: Value) -> Option<MapEvent> {
             MapEvent::WallsRemoved {
                 scene_id: w.scene_id,
                 ids: w.wall_ids,
+            }
+        }
+        "lights.changed" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct L {
+                scene_id: String,
+                lights: Vec<Light>,
+            }
+            let l: L = serde_json::from_value(d).ok()?;
+            MapEvent::LightsChanged {
+                scene_id: l.scene_id,
+                lights: l.lights,
+            }
+        }
+        "lights.removed" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct L {
+                scene_id: String,
+                light_ids: Vec<String>,
+            }
+            let l: L = serde_json::from_value(d).ok()?;
+            MapEvent::LightsRemoved {
+                scene_id: l.scene_id,
+                ids: l.light_ids,
             }
         }
         "ping.shown" => {
@@ -637,7 +719,9 @@ impl Map {
                 let scene_id = match event.as_ref() {
                     MapEvent::TokenChanged(t) => Some(t.scene_id.clone()),
                     MapEvent::WallsChanged { scene_id, .. }
-                    | MapEvent::WallsRemoved { scene_id, .. } => Some(scene_id.clone()),
+                    | MapEvent::WallsRemoved { scene_id, .. }
+                    | MapEvent::LightsChanged { scene_id, .. }
+                    | MapEvent::LightsRemoved { scene_id, .. } => Some(scene_id.clone()),
                     _ => self.scene.as_ref().map(|s| s.id.clone()),
                 };
                 self.apply(*event);
@@ -659,10 +743,12 @@ impl Map {
                     let tokens = std::mem::take(&mut cur.tokens);
                     let drawings = std::mem::take(&mut cur.drawings);
                     let walls = std::mem::take(&mut cur.walls);
+                    let lights = std::mem::take(&mut cur.lights);
                     *cur = *s;
                     cur.tokens = tokens;
                     cur.drawings = drawings;
                     cur.walls = walls;
+                    cur.lights = lights;
                     self.fog_rev += 1;
                 }
             }
@@ -739,6 +825,22 @@ impl Map {
             MapEvent::WallsRemoved { scene_id, ids } => {
                 if let Some(scene) = self.scene.as_mut().filter(|s| s.id == scene_id) {
                     scene.walls.retain(|w| !ids.contains(&w.id));
+                }
+            }
+            MapEvent::LightsChanged { scene_id, lights } => {
+                let Some(scene) = self.scene.as_mut().filter(|s| s.id == scene_id) else {
+                    return;
+                };
+                for l in lights {
+                    match scene.lights.iter_mut().find(|x| x.id == l.id) {
+                        Some(x) => *x = l,
+                        None => scene.lights.push(l),
+                    }
+                }
+            }
+            MapEvent::LightsRemoved { scene_id, ids } => {
+                if let Some(scene) = self.scene.as_mut().filter(|s| s.id == scene_id) {
+                    scene.lights.retain(|l| !ids.contains(&l.id));
                 }
             }
             MapEvent::PingShown {

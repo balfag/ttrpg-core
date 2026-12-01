@@ -118,6 +118,7 @@ type FogResult struct {
 	Fog     protocol.Fog
 	Tokens  []protocol.Token
 	Walls   []protocol.Wall // with vision on
+	Lights  []protocol.Light
 	Cell    float64
 }
 
@@ -131,6 +132,9 @@ func (s *Service) SetFog(ctx context.Context, campaignID string, in protocol.Fog
 		}
 		if in.Explored != nil {
 			f.Explored = *in.Explored
+		}
+		if in.Dark != nil {
+			f.Dark = *in.Dark
 		}
 		return nil
 	})
@@ -198,6 +202,9 @@ func (s *Service) changeFog(ctx context.Context, campaignID, sceneID string, cha
 		res = FogResult{SceneID: sceneID, Active: active == sceneID, Fog: fog, Tokens: tokens, Cell: float64(row.grid.SizePx)}
 		if fog.Enabled && fog.Vision {
 			if res.Walls, err = listWalls(ctx, tx, sceneID); err != nil {
+				return err
+			}
+			if res.Lights, err = listLights(ctx, tx, sceneID); err != nil {
 				return err
 			}
 		}

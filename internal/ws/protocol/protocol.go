@@ -177,6 +177,9 @@ type Fog struct {
 	Explored bool `json:"explored"`
 	// Epoch grows when the GM makes the players forget what they explored.
 	Epoch int `json:"epoch"`
+	// Dark (with Vision): night; players see only what is lit or within
+	// the darkvision of their tokens.
+	Dark bool `json:"dark"`
 }
 
 // MarshalJSON encodes a nil Ops as [].
@@ -206,6 +209,7 @@ type SceneView struct {
 	Tokens     []Token   `json:"tokens"`   // visible to the viewer, by z then id; never null
 	Drawings   []Drawing `json:"drawings"` // those the viewer sees, by id; never null
 	Walls      []Wall    `json:"walls"`    // all of the scene, by id; never null
+	Lights     []Light   `json:"lights"`   // all of the scene, by id; never null
 }
 
 // SceneInfo is a scene without its tokens and drawings: the data of scene.changed.
@@ -337,6 +341,14 @@ type Token struct {
 	Bars           []TokenBar `json:"bars"`        // never null
 	Conditions     []string   `json:"conditions"`  // never null
 	CharacterID    *string    `json:"characterId"` // the character the token stands for; null: none
+	Light          Glow       `json:"light"`       // the light it carries, in cells
+	Darkvision     float64    `json:"darkvision"`  // how far it sees with no light, in cells
+}
+
+// Glow is how far a light reaches, in cells: bright, then dim up to Dim.
+type Glow struct {
+	Bright float64 `json:"bright"`
+	Dim    float64 `json:"dim"`
 }
 
 // TokenFields are the settable fields; nil means "not given". ImageAssetID and
@@ -359,6 +371,8 @@ type TokenFields struct {
 	Bars           []TokenBar      `json:"bars,omitempty"`
 	Conditions     []string        `json:"conditions,omitempty"`
 	CharacterID    json.RawMessage `json:"characterId,omitempty"`
+	Light          *Glow           `json:"light,omitempty"`
+	Darkvision     *float64        `json:"darkvision,omitempty"`
 }
 
 // tokenFieldsWire is TokenFields for encoding: the lists are pointers so an
@@ -380,6 +394,8 @@ type tokenFieldsWire struct {
 	Bars           *[]TokenBar     `json:"bars,omitempty"`
 	Conditions     *[]string       `json:"conditions,omitempty"`
 	CharacterID    json.RawMessage `json:"characterId,omitempty"`
+	Light          *Glow           `json:"light,omitempty"`
+	Darkvision     *float64        `json:"darkvision,omitempty"`
 }
 
 func (f TokenFields) wire() tokenFieldsWire {
@@ -387,6 +403,7 @@ func (f TokenFields) wire() tokenFieldsWire {
 		Layer: f.Layer, X: f.X, Y: f.Y, W: f.W, H: f.H, Rotation: f.Rotation, Z: f.Z,
 		Name: f.Name, NameVisibility: f.NameVisibility, ImageAssetID: f.ImageAssetID,
 		Hidden: f.Hidden, Locked: f.Locked, CharacterID: f.CharacterID,
+		Light: f.Light, Darkvision: f.Darkvision,
 	}
 	if f.Owners != nil {
 		w.Owners = &f.Owners
@@ -479,6 +496,7 @@ type FogSet struct {
 	// the explored places.
 	Vision   *bool `json:"vision,omitempty"`
 	Explored *bool `json:"explored,omitempty"`
+	Dark     *bool `json:"dark,omitempty"`
 }
 
 // FogShape is the data of fog.reveal and fog.hide. fog.reset uses SceneRef.
@@ -621,6 +639,69 @@ type WallsChanged struct {
 	SceneID string `json:"sceneId"`
 	Walls   []Wall `json:"walls"`
 	// Tokens is as in TokenChanged: a door may open the view.
+	Tokens *[]Token `json:"tokens,omitempty"`
+}
+
+// Message types of the lights.
+const (
+	TypeLightCreate   = "light.create"
+	TypeLightUpdate   = "light.update"
+	TypeLightDelete   = "light.delete"
+	TypeLightsChanged = "lights.changed"
+	TypeLightsRemoved = "lights.removed"
+)
+
+// Light is a light of a scene at (X, Y), in scene pixels; radii in cells.
+type Light struct {
+	ID      string  `json:"id"`
+	SceneID string  `json:"sceneId"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+	Bright  float64 `json:"bright"`
+	Dim     float64 `json:"dim"`
+}
+
+// LightCreate is the data of light.create.
+type LightCreate struct {
+	SceneID string  `json:"sceneId"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+	Bright  float64 `json:"bright"`
+	Dim     float64 `json:"dim"`
+}
+
+// LightCreateAck is the data of the ack to light.create.
+type LightCreateAck struct {
+	LightID string `json:"lightId"`
+}
+
+// LightUpdate is the data of light.update; nil fields stay.
+type LightUpdate struct {
+	LightID string   `json:"lightId"`
+	X       *float64 `json:"x,omitempty"`
+	Y       *float64 `json:"y,omitempty"`
+	Bright  *float64 `json:"bright,omitempty"`
+	Dim     *float64 `json:"dim,omitempty"`
+}
+
+// LightRef is the data of light.delete.
+type LightRef struct {
+	LightID string `json:"lightId"`
+}
+
+// LightsChanged is the data of lights.changed.
+type LightsChanged struct {
+	SceneID string  `json:"sceneId"`
+	Lights  []Light `json:"lights"`
+	// Tokens is as in TokenChanged: a light may show or hide tokens.
+	Tokens *[]Token `json:"tokens,omitempty"`
+}
+
+// LightsRemoved is the data of lights.removed.
+type LightsRemoved struct {
+	SceneID  string   `json:"sceneId"`
+	LightIDs []string `json:"lightIds"`
+	// Tokens is as in TokenChanged.
 	Tokens *[]Token `json:"tokens,omitempty"`
 }
 

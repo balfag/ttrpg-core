@@ -283,6 +283,7 @@ mod tests {
             fog: Default::default(),
             drawings: Vec::new(),
             walls,
+            lights: Vec::new(),
         }
     }
 

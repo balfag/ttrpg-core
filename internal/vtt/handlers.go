@@ -34,11 +34,14 @@ func Register(hub *ws.Hub, s *Service, roller dice.Roller) {
 		hub.Handle(t, fn, ws.HandlerOptions{})
 	}
 	for t, fn := range map[string]ws.Handler{
-		protocol.TypeFogSet:    h.fogSet,
-		protocol.TypeFogReveal: h.fogReveal,
-		protocol.TypeFogHide:   h.fogHide,
-		protocol.TypeFogReset:  h.fogReset,
-		protocol.TypeFogForget: h.fogForget,
+		protocol.TypeFogSet:      h.fogSet,
+		protocol.TypeFogReveal:   h.fogReveal,
+		protocol.TypeFogHide:     h.fogHide,
+		protocol.TypeFogReset:    h.fogReset,
+		protocol.TypeFogForget:   h.fogForget,
+		protocol.TypeLightCreate: h.lightCreate,
+		protocol.TypeLightUpdate: h.lightUpdate,
+		protocol.TypeLightDelete: h.lightDelete,
 	} {
 		hub.Handle(t, fn, ws.HandlerOptions{})
 	}
@@ -386,7 +389,7 @@ func (h *handlers) tokenDelete(ctx context.Context, cmd ws.Command, em ws.Emitte
 // with all the tokens of the scene they see now (a possibly empty list), which
 // replaces their own; there are no token.changed or token.removed for it.
 func fogChanged(res FogResult) ws.Renderer {
-	st := sceneState{Active: res.Active, Fog: res.Fog, Walls: res.Walls, Tokens: res.Tokens, Cell: res.Cell}
+	st := sceneState{Active: res.Active, Fog: res.Fog, Walls: res.Walls, Lights: res.Lights, Tokens: res.Tokens, Cell: res.Cell}
 	return func(v ws.Viewer) (string, any, bool) {
 		d := protocol.FogChanged{SceneID: res.SceneID, Fog: res.Fog}
 		switch {
@@ -453,6 +456,79 @@ func (h *handlers) fogReset(ctx context.Context, cmd ws.Command, em ws.Emitter) 
 		return nil, commandError(err)
 	}
 	em.Emit(fogChanged(res))
+	return nil, nil
+}
+
+// lightsChanged shows lights to the GM always and to players on the active
+// scene, with what they see after it when the scene has vision.
+func lightsChanged(res LightsResult) ws.Renderer {
+	return func(v ws.Viewer) (string, any, bool) {
+		d := protocol.LightsChanged{SceneID: res.SceneID, Lights: res.Lights}
+		if res.Active {
+			d.Tokens = seenList(v, res.State)
+		}
+		return protocol.TypeLightsChanged, d, v.IsGM || res.Active
+	}
+}
+
+func lightsRemoved(res LightsResult) ws.Renderer {
+	return func(v ws.Viewer) (string, any, bool) {
+		d := protocol.LightsRemoved{SceneID: res.SceneID, LightIDs: []string{}}
+		for _, l := range res.Lights {
+			d.LightIDs = append(d.LightIDs, l.ID)
+		}
+		if res.Active {
+			d.Tokens = seenList(v, res.State)
+		}
+		return protocol.TypeLightsRemoved, d, v.IsGM || res.Active
+	}
+}
+
+func (h *handlers) lightCreate(ctx context.Context, cmd ws.Command, em ws.Emitter) (any, error) {
+	if err := gmOnly(cmd); err != nil {
+		return nil, err
+	}
+	var in protocol.LightCreate
+	if err := decode(cmd, &in); err != nil {
+		return nil, err
+	}
+	res, err := h.s.CreateLight(ctx, cmd.CampaignID, in)
+	if err != nil {
+		return nil, commandError(err)
+	}
+	em.Emit(lightsChanged(res))
+	return protocol.LightCreateAck{LightID: res.Lights[0].ID}, nil
+}
+
+func (h *handlers) lightUpdate(ctx context.Context, cmd ws.Command, em ws.Emitter) (any, error) {
+	if err := gmOnly(cmd); err != nil {
+		return nil, err
+	}
+	var in protocol.LightUpdate
+	if err := decode(cmd, &in); err != nil {
+		return nil, err
+	}
+	res, err := h.s.UpdateLight(ctx, cmd.CampaignID, in)
+	if err != nil {
+		return nil, commandError(err)
+	}
+	em.Emit(lightsChanged(res))
+	return nil, nil
+}
+
+func (h *handlers) lightDelete(ctx context.Context, cmd ws.Command, em ws.Emitter) (any, error) {
+	if err := gmOnly(cmd); err != nil {
+		return nil, err
+	}
+	var in protocol.LightRef
+	if err := decode(cmd, &in); err != nil {
+		return nil, err
+	}
+	res, err := h.s.DeleteLight(ctx, cmd.CampaignID, in.LightID)
+	if err != nil {
+		return nil, commandError(err)
+	}
+	em.Emit(lightsRemoved(res))
 	return nil, nil
 }
 

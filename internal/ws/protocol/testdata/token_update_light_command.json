@@ -1,0 +1,12 @@
+{
+  "t": "token.update",
+  "id": "c-40",
+  "d": {
+    "tokenId": "01J00000000000000000000TK1",
+    "light": {
+      "bright": 4,
+      "dim": 8
+    },
+    "darkvision": 12
+  }
+}

@@ -39,6 +39,11 @@ export const MessageType = {
   WallDelete: 'wall.delete',
   WallsChanged: 'walls.changed',
   WallsRemoved: 'walls.removed',
+  LightCreate: 'light.create',
+  LightUpdate: 'light.update',
+  LightDelete: 'light.delete',
+  LightsChanged: 'lights.changed',
+  LightsRemoved: 'lights.removed',
   PingPlace: 'ping.place',
   PingShown: 'ping.shown',
   RulerUpdate: 'ruler.update',
@@ -145,6 +150,8 @@ export interface Fog {
   explored?: boolean
   /** Grows when the GM makes the players forget what they explored. */
   epoch?: number
+  /** With vision, night: players see only what is lit or within darkvision. */
+  dark?: boolean
 }
 export interface TokenBar {
   key: string
@@ -170,6 +177,22 @@ export interface Token {
   owners: string[]
   bars: TokenBar[]
   conditions: string[]
+  /** The light it carries, in cells. */
+  light?: Glow
+  /** How far it sees with no light, in cells. */
+  darkvision?: number
+}
+/** Glow is how far a light reaches, in cells: bright, then dim up to dim. */
+export interface Glow {
+  bright: number
+  dim: number
+}
+/** Light is a light of a scene, placed in the map builder. */
+export interface Light extends Glow {
+  id: string
+  sceneId: string
+  x: number
+  y: number
 }
 export type DrawingKind = 'freehand' | 'rect' | 'circle' | 'text' | 'template'
 export type TemplateShape = 'cone' | 'sphere' | 'line' | 'cube' | 'cylinder'
@@ -227,9 +250,11 @@ export interface SceneView {
   drawings: Drawing[]
   /** The walls and doors of the scene. */
   walls: Wall[]
+  /** The lights of the scene. */
+  lights?: Light[]
 }
 /** SceneInfo is a scene without its tokens, drawings and walls: scene.changed has none, the client keeps its own. */
-export type SceneInfo = Omit<SceneView, 'tokens' | 'drawings' | 'walls'>
+export type SceneInfo = Omit<SceneView, 'tokens' | 'drawings' | 'walls' | 'lights'>
 export interface SceneListItem {
   id: string
   name: string
@@ -402,6 +427,17 @@ export type WallsRemovedMessage = {
   d: { sceneId: string; wallIds: string[]; tokens?: Token[] }
 }
 export type WallCreateAckMessage = { t: 'ack'; re: string; d: { wallIds: string[] } }
+export type LightsChangedMessage = {
+  t: 'lights.changed'
+  seq: number
+  d: { sceneId: string; lights: Light[]; tokens?: Token[] }
+}
+export type LightsRemovedMessage = {
+  t: 'lights.removed'
+  seq: number
+  d: { sceneId: string; lightIds: string[]; tokens?: Token[] }
+}
+export type LightCreateAckMessage = { t: 'ack'; re: string; d: { lightId: string } }
 export type DrawingCreateAckMessage = { t: 'ack'; re: string; d: { drawingId: string } }
 /** PingShownMessage is transient: it has no seq. focus asks the client to move the camera. */
 export type PingShownMessage = {
@@ -542,7 +578,8 @@ function isFog(v: unknown): v is Fog {
     v.ops.every(isFogOp) &&
     (v.vision === undefined || typeof v.vision === 'boolean') &&
     (v.explored === undefined || typeof v.explored === 'boolean') &&
-    (v.epoch === undefined || isInteger(v.epoch, 0))
+    (v.epoch === undefined || isInteger(v.epoch, 0)) &&
+    (v.dark === undefined || typeof v.dark === 'boolean')
   )
 }
 
@@ -582,7 +619,24 @@ export function isToken(v: unknown): v is Token {
     isStringArray(v.owners) &&
     Array.isArray(v.bars) &&
     v.bars.every(isTokenBar) &&
-    isStringArray(v.conditions)
+    isStringArray(v.conditions) &&
+    (v.light === undefined || isGlow(v.light)) &&
+    (v.darkvision === undefined || isInRange(v.darkvision, 0, 100))
+  )
+}
+
+function isGlow(v: unknown): v is Glow {
+  return isObject(v) && isInRange(v.bright, 0, 100) && isInRange(v.dim, 0, 100)
+}
+
+export function isLight(v: unknown): v is Light {
+  return (
+    isGlow(v) &&
+    isObject(v) &&
+    typeof v.id === 'string' &&
+    typeof v.sceneId === 'string' &&
+    typeof v.x === 'number' &&
+    typeof v.y === 'number'
   )
 }
 
@@ -689,7 +743,8 @@ function isSceneView(v: unknown): v is SceneView {
     Array.isArray(v.drawings) &&
     v.drawings.every(isDrawing) &&
     Array.isArray(v.walls) &&
-    v.walls.every(isWall)
+    v.walls.every(isWall) &&
+    (v.lights === undefined || (Array.isArray(v.lights) && v.lights.every(isLight)))
   )
 }
 
@@ -1032,6 +1087,42 @@ export function isWallsRemoved(v: unknown): v is WallsRemovedMessage {
     Array.isArray(v.d.wallIds) &&
     v.d.wallIds.every((id) => typeof id === 'string') &&
     isSeenList(v.d.tokens)
+  )
+}
+
+export function isLightsChanged(v: unknown): v is LightsChangedMessage {
+  return (
+    isObject(v) &&
+    v.t === MessageType.LightsChanged &&
+    isInteger(v.seq, 1) &&
+    isObject(v.d) &&
+    typeof v.d.sceneId === 'string' &&
+    Array.isArray(v.d.lights) &&
+    v.d.lights.every(isLight) &&
+    isSeenList(v.d.tokens)
+  )
+}
+
+export function isLightsRemoved(v: unknown): v is LightsRemovedMessage {
+  return (
+    isObject(v) &&
+    v.t === MessageType.LightsRemoved &&
+    isInteger(v.seq, 1) &&
+    isObject(v.d) &&
+    typeof v.d.sceneId === 'string' &&
+    Array.isArray(v.d.lightIds) &&
+    v.d.lightIds.every((id) => typeof id === 'string') &&
+    isSeenList(v.d.tokens)
+  )
+}
+
+export function isLightCreateAck(v: unknown): v is LightCreateAckMessage {
+  return (
+    isObject(v) &&
+    v.t === 'ack' &&
+    typeof v.re === 'string' &&
+    isObject(v.d) &&
+    typeof v.d.lightId === 'string'
   )
 }
 

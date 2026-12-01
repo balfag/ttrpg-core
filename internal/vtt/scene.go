@@ -130,7 +130,7 @@ type sceneRow struct {
 }
 
 func (r sceneRow) view() protocol.SceneView {
-	v := protocol.SceneView{ID: r.id, Name: r.name, Width: r.width, Height: r.height, Grid: r.grid, Fog: r.fog, Tokens: []protocol.Token{}, Drawings: []protocol.Drawing{}, Walls: []protocol.Wall{}}
+	v := protocol.SceneView{ID: r.id, Name: r.name, Width: r.width, Height: r.height, Grid: r.grid, Fog: r.fog, Tokens: []protocol.Token{}, Drawings: []protocol.Drawing{}, Walls: []protocol.Wall{}, Lights: []protocol.Light{}}
 	if r.background.Valid {
 		v.Background = &protocol.AssetRef{AssetID: r.background.String, URL: "/assets/" + r.background.String}
 	}
@@ -475,7 +475,10 @@ func (s *Service) ActivateScene(ctx context.Context, campaignID, sceneID string)
 		if view.Drawings, err = listDrawings(ctx, tx, sceneID); err != nil {
 			return err
 		}
-		view.Walls, err = listWalls(ctx, tx, sceneID)
+		if view.Walls, err = listWalls(ctx, tx, sceneID); err != nil {
+			return err
+		}
+		view.Lights, err = listLights(ctx, tx, sceneID)
 		return err
 	})
 	return view, err
@@ -494,7 +497,10 @@ func (s *Service) ViewScene(ctx context.Context, campaignID, sceneID string) (pr
 	if view.Drawings, err = listDrawings(ctx, s.db, sceneID); err != nil {
 		return protocol.SceneView{}, err
 	}
-	view.Walls, err = listWalls(ctx, s.db, sceneID)
+	if view.Walls, err = listWalls(ctx, s.db, sceneID); err != nil {
+		return protocol.SceneView{}, err
+	}
+	view.Lights, err = listLights(ctx, s.db, sceneID)
 	return view, err
 }
 

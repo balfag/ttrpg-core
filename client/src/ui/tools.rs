@@ -130,6 +130,11 @@ pub struct ToolState {
     fog: Option<(String, u64, bool, TextureHandle)>,
     /// The fog of a scene with vision.
     pub(crate) sight: crate::ui::sight::Sight,
+    /// The radii of the picked light, or of the next one placed.
+    pub(crate) glow: Option<crate::map::Glow>,
+    /// The light picked with the Light tool, and the one being dragged.
+    pub(crate) light: Option<String>,
+    pub(crate) moving: Option<String>,
 }
 
 impl std::fmt::Debug for ToolState {
@@ -148,6 +153,8 @@ impl ToolState {
         self.chain = None;
         self.stroke.clear();
         self.text = None;
+        self.light = None;
+        self.moving = None;
     }
 
     /// Whether walls are being laid one after another.
@@ -413,6 +420,10 @@ pub fn input(
     }
     if matches!(tool, Tool::Wall | Tool::Door) {
         crate::ui::walls::input(ui, tools, state, response, camera, rect, scene, tool);
+        return;
+    }
+    if tool == Tool::Light {
+        crate::ui::lights::input(ui, tools, state, response, camera, rect, scene);
         return;
     }
     // With vision there is nothing to paint the fog with.
@@ -1019,6 +1030,7 @@ pub fn options(
                             Tool::Wall | Tool::Door => {
                                 hint(ui, crate::ui::walls::hint(lang, tool));
                             }
+                            Tool::Light => crate::ui::lights::options(ui, lang, tools, state),
                             Tool::Draw => {
                                 for k in DrawKind::ALL {
                                     if widgets::bar_toggle(ui, tr(lang, k.label()), tools.draw == k)
@@ -1099,6 +1111,19 @@ pub fn options(
                                         && online
                                     {
                                         state.live.forget_fog(&id);
+                                    }
+                                    let mut night = fog.dark;
+                                    if ui
+                                        .add_enabled(
+                                            online,
+                                            egui::Checkbox::new(
+                                                &mut night,
+                                                tr(lang, Key::FogNight),
+                                            ),
+                                        )
+                                        .changed()
+                                    {
+                                        state.live.set_night(&id, night);
                                     }
                                     return;
                                 }

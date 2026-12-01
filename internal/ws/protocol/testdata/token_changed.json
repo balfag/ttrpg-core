@@ -46,7 +46,12 @@
       "conditions": [
         "prone"
       ],
-      "characterId": null
+      "characterId": null,
+      "light": {
+        "bright": 4,
+        "dim": 8
+      },
+      "darkvision": 12
     }
   }
 }

@@ -14,6 +14,7 @@ type sceneState struct {
 	// With vision on: the walls and every token of the scene, after the
 	// change being sent, and the size of a cell.
 	Walls  []protocol.Wall
+	Lights []protocol.Light
 	Tokens []protocol.Token
 	Cell   float64
 }
@@ -52,7 +53,7 @@ func (s sceneState) without(tokenID string) sceneState {
 
 // stateOf is the state of a whole scene, its tokens all there.
 func stateOf(scene protocol.SceneView, active bool) sceneState {
-	return sceneState{Active: active, Fog: scene.Fog, Walls: scene.Walls, Tokens: scene.Tokens, Cell: float64(scene.Grid.SizePx)}
+	return sceneState{Active: active, Fog: scene.Fog, Walls: scene.Walls, Lights: scene.Lights, Tokens: scene.Tokens, Cell: float64(scene.Grid.SizePx)}
 }
 
 // seenList is, for a player on a scene with vision, the tokens they see,
@@ -84,7 +85,7 @@ func TokenVisible(t protocol.Token, v ws.Viewer, s sceneState) bool {
 		return false
 	}
 	if s.vision() {
-		return inSight(eyes(v, s.Tokens), marks(t, s.Cell), s.Walls)
+		return sees(v, s, marks(t, s.Cell))
 	}
 	return revealed(s.Fog, t.X, t.Y)
 }

@@ -35,8 +35,8 @@ func TestOpenNonASCIIPath(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("database file missing: %v", err)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 15 {
-		t.Errorf("SchemaVersion = %d, %v; want 15", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 16 {
+		t.Errorf("SchemaVersion = %d, %v; want 16", v, err)
 	}
 }
 
@@ -81,11 +81,11 @@ func TestReopen(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 15 {
-		t.Errorf("SchemaVersion = %d, %v; want 15", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 16 {
+		t.Errorf("SchemaVersion = %d, %v; want 16", v, err)
 	}
-	if n := countMigrations(t, s.DB()); n != 15 {
-		t.Errorf("schema_migrations rows = %d, want 15", n)
+	if n := countMigrations(t, s.DB()); n != 16 {
+		t.Errorf("schema_migrations rows = %d, want 16", n)
 	}
 }
 

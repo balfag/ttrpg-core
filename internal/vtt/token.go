@@ -48,18 +48,20 @@ type tokenScene struct {
 	height int
 	active bool
 	fog    protocol.Fog
-	// With vision on: the walls and the tokens of the scene before the change.
+	// With vision on: the walls, lights and tokens of the scene before the change.
 	walls  []protocol.Wall
+	lights []protocol.Light
 	tokens []protocol.Token
 	cell   float64
 }
 
 func (sc tokenScene) state() sceneState {
-	return sceneState{Active: sc.active, Fog: sc.fog, Walls: sc.walls, Tokens: sc.tokens, Cell: sc.cell}
+	return sceneState{Active: sc.active, Fog: sc.fog, Walls: sc.walls, Lights: sc.lights, Tokens: sc.tokens, Cell: sc.cell}
 }
 
 const rowSelect = `SELECT t.id, t.scene_id, t.layer, t.x, t.y, t.w, t.h, t.rotation, t.z, t.name, t.name_visibility,
-	t.image_asset_id, t.hidden, t.locked, t.owners, t.bars, t.conditions, t.character_id FROM token t`
+	t.image_asset_id, t.hidden, t.locked, t.owners, t.bars, t.conditions, t.character_id,
+	t.light_bright, t.light_dim, t.darkvision FROM token t`
 
 // rowScanner is *sql.Row and *sql.Rows.
 type rowScanner interface{ Scan(dest ...any) error }
@@ -72,7 +74,8 @@ func scanToken(r rowScanner) (protocol.Token, error) {
 		ownersRaw, barsRaw, condRaw string
 	)
 	if err := r.Scan(&t.ID, &t.SceneID, &t.Layer, &t.X, &t.Y, &t.W, &t.H, &t.Rotation, &t.Z, &t.Name,
-		&t.NameVisibility, &image, &hidden, &locked, &ownersRaw, &barsRaw, &condRaw, &character); err != nil {
+		&t.NameVisibility, &image, &hidden, &locked, &ownersRaw, &barsRaw, &condRaw, &character,
+		&t.Light.Bright, &t.Light.Dim, &t.Darkvision); err != nil {
 		return protocol.Token{}, err
 	}
 	t.Hidden, t.Locked = hidden != 0, locked != 0
@@ -151,6 +154,9 @@ func loadTokenScene(ctx context.Context, q queryer, campaignID, sceneID string) 
 	sc := tokenScene{id: row.id, width: row.width, height: row.height, active: active == row.id, fog: row.fog, cell: float64(row.grid.SizePx)}
 	if sc.state().vision() {
 		if sc.walls, err = listWalls(ctx, q, row.id); err != nil {
+			return tokenScene{}, err
+		}
+		if sc.lights, err = listLights(ctx, q, row.id); err != nil {
 			return tokenScene{}, err
 		}
 		if sc.tokens, err = listTokens(ctx, q, row.id); err != nil {
@@ -326,6 +332,18 @@ func applyFields(ctx context.Context, q queryer, campaignID string, sc tokenScen
 	if err := applyCharacter(ctx, q, campaignID, t, f.CharacterID); err != nil {
 		return err
 	}
+	if f.Light != nil {
+		if err := validGlow(*f.Light); err != nil {
+			return err
+		}
+		t.Light = *f.Light
+	}
+	if f.Darkvision != nil {
+		if !finite(*f.Darkvision) || *f.Darkvision < 0 || *f.Darkvision > maxReach {
+			return invalid("darkvision must be 0..%d cells", maxReach)
+		}
+		t.Darkvision = *f.Darkvision
+	}
 	if f.Hidden != nil {
 		t.Hidden = *f.Hidden
 	}
@@ -454,10 +472,11 @@ func (s *Service) CreateToken(ctx context.Context, campaignID string, in protoco
 		}
 		nowMs := s.now().UnixMilli()
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO token (id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, image_asset_id, hidden, locked, owners, bars, conditions, character_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO token (id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, image_asset_id, hidden, locked, owners, bars, conditions, character_id,
+			 light_bright, light_dim, darkvision, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			t.ID, t.SceneID, t.Layer, t.X, t.Y, t.W, t.H, t.Rotation, t.Z, t.Name, t.NameVisibility, imageID(t),
-			t.Hidden, t.Locked, owners, bars, conditions, characterID(t), nowMs, nowMs); err != nil {
+			t.Hidden, t.Locked, owners, bars, conditions, characterID(t), t.Light.Bright, t.Light.Dim, t.Darkvision, nowMs, nowMs); err != nil {
 			return fmt.Errorf("insert token: %w", err)
 		}
 		res = TokenResult{Token: t, State: sc.state().with(t)}
@@ -473,9 +492,11 @@ func (s *Service) saveToken(ctx context.Context, tx *sql.Tx, t protocol.Token) e
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE token SET layer = ?, x = ?, y = ?, w = ?, h = ?, rotation = ?, z = ?, name = ?, name_visibility = ?,
-		 image_asset_id = ?, hidden = ?, locked = ?, owners = ?, bars = ?, conditions = ?, character_id = ?, updated_at = ? WHERE id = ?`,
+		 image_asset_id = ?, hidden = ?, locked = ?, owners = ?, bars = ?, conditions = ?, character_id = ?,
+		 light_bright = ?, light_dim = ?, darkvision = ?, updated_at = ? WHERE id = ?`,
 		t.Layer, t.X, t.Y, t.W, t.H, t.Rotation, t.Z, t.Name, t.NameVisibility, imageID(t),
-		t.Hidden, t.Locked, owners, bars, conditions, characterID(t), s.now().UnixMilli(), t.ID); err != nil {
+		t.Hidden, t.Locked, owners, bars, conditions, characterID(t),
+		t.Light.Bright, t.Light.Dim, t.Darkvision, s.now().UnixMilli(), t.ID); err != nil {
 		return fmt.Errorf("update token: %w", err)
 	}
 	return nil

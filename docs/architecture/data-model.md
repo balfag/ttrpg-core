@@ -79,11 +79,11 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 - `name` — 1–200 символов; `sort` — `INTEGER`, порядок в списке (новая сцена — в конец); `width`, `height` — 100–20000 px, по умолчанию `2800`×`2100` (40×30 клеток по 70 px).
 - `grid` — `{type, sizePx, unitFt, offsetX, offsetY, color, visible}`: `type` — `square` \| `hexPointy` \| `hexFlat`; `sizePx` 10–500 (по умолчанию 70); `unitFt` 1–100 (по умолчанию 5); `offsetX`, `offsetY` — `0..sizePx`; `color` — `#rrggbb`; `visible` — bool.
 - `background_asset_id` → `asset(id)` `ON DELETE RESTRICT`. Если при `scene.update` задан фон, а `width`/`height` не переданы, они берутся из размеров ассета.
-- `fog` — `{enabled, ops: [{op: reveal|hide, shape}], vision, explored, epoch}`, не больше 500 операций; `vision` — туман по зрению фишек через стены, `explored` — помнить исследованное, `epoch` — растёт, когда мастер велит забыть исследованное (у старых сцен этих полей нет — значит `false`/`0`); фигуры — как в протоколе (`rect`, `polygon` 3–200 точек, `circle`). Новая сцена: `{"enabled": false, "ops": []}`. Отдельной таблицы тумана нет: он всегда читается и пишется вместе со сценой.
+- `fog` — `{enabled, ops: [{op: reveal|hide, shape}], vision, explored, epoch}`, не больше 500 операций; `vision` — туман по зрению фишек через стены, `explored` — помнить исследованное, `epoch` — растёт, когда мастер велит забыть исследованное, `dark` — ночь: игроки видят только освещённое и в пределах тёмного зрения (у старых сцен этих полей нет — значит `false`/`0`); фигуры — как в протоколе (`rect`, `polygon` 3–200 точек, `circle`). Новая сцена: `{"enabled": false, "ops": []}`. Отдельной таблицы тумана нет: он всегда читается и пишется вместе со сценой.
 - `campaign.active_scene_id` → `scene(id)` `ON DELETE SET NULL`; добавляется миграцией сцен (`ALTER TABLE`). Удаление активной сцены запрещено командой, `SET NULL` — страховка.
 
 ### Token
-`id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, image_asset_id?, hidden, locked, owners JSON, bars JSON, conditions JSON, character_id?, created_at, updated_at`
+`id, scene_id, layer, x, y, w, h, rotation, z, name, name_visibility, image_asset_id?, hidden, locked, owners JSON, bars JSON, conditions JSON, character_id?, light_bright, light_dim, darkvision, created_at, updated_at`
 
 - `scene_id` → `scene(id)` `ON DELETE CASCADE`; `image_asset_id` → `asset(id)` `ON DELETE RESTRICT`; `character_id` → `character(id)` `ON DELETE SET NULL` (миграция 0013): персонаж, за которого стоит фишка, — по нему бросается инициатива.
 - `layer` — `map` \| `tokens` \| `gm` (слой `drawings` — таблица `drawing`).
@@ -93,6 +93,7 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 - `owners` — массив `playerId` участников этой кампании (не удалённых), до 20; мастеру быть владельцем не нужно.
 - `bars` — до 5 `{key, value, max, visibility}`: `key` — `[a-z0-9_]{1,16}`, уникален в фишке; `value`, `max` — целые `-9999..99999`, `max ≥ 1`; `visibility` — `all` \| `owners` \| `gm`.
 - `conditions` — до 20 уникальных строк `[a-z0-9_-]{1,32}` (ключи состояний SRD; словарь — в задаче фишек на клиенте).
+- `light_bright`, `light_dim` — `REAL`, свет, который несёт фишка, в клетках (0–100, `dim ≥ bright`); `darkvision` — `REAL`, тёмное зрение в клетках (0–100). Миграция `0016_lights`, по умолчанию `0`.
 - Индекс `(scene_id, z)`.
 
 ### Drawing
@@ -107,7 +108,13 @@ Campaign 1─* Scene 1─* Token *─0..1 Actor
 
 - Прямой отрезок стены в пикселях сцены; концы различны. `door` — `none` (стена) \| `closed` \| `open` \| `locked`.
 - `scene_id` → `scene(id)` `ON DELETE CASCADE`, индекс по `scene_id`. На сцене — до 5000 стен. Миграция `0015_walls`.
-- Пока стены ничего не перекрывают: зрение по лучам появится в следующем шаге.
+- Стены и закрытые двери перекрывают зрение и свет.
+
+### Light
+`id, scene_id, x, y, bright, dim, created_at, updated_at`
+
+- Свет, поставленный мастером в конструкторе: точка в пикселях сцены, радиусы `bright` и `dim` — `REAL` в клетках (0–100, `dim ≥ bright`).
+- `scene_id` → `scene(id)` `ON DELETE CASCADE`, индекс по `scene_id`. На сцене — до 500 светов. Миграция `0016_lights`.
 
 ### Actor
 `id, campaign_id, type (character|npc|monster), name, portrait_asset_id?, owner_player_id?, sheet JSON, schema_version`

@@ -241,6 +241,9 @@ pub fn show(
     tools::draw_drawings(&painter, view.camera, rect, &scene, building);
     let picked = view.picked_wall.as_deref().filter(|_| building);
     crate::ui::walls::draw(&painter, view.camera, rect, &scene, mode, gm, picked);
+    if building {
+        crate::ui::lights::draw(&painter, view.camera, rect, &scene, &view.tools);
+    }
     let rev = state.map.fog_rev;
     // The builder shows the whole map, without the fog.
     if !building {
@@ -1474,6 +1477,31 @@ fn builder_card(
     })
 }
 
+/// A radius in cells: what it was set to, once the drag or the typing ends.
+/// While it is dragged its value lives here, not in the token.
+fn cells(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    current: f32,
+    enabled: bool,
+) -> Option<f32> {
+    let id = egui::Id::unique(("token_cells", salt));
+    let mut v = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(current);
+    let r = ui.add_enabled(
+        enabled,
+        egui::DragValue::new(&mut v)
+            .speed(0.1)
+            .range(0.0..=100.0)
+            .max_decimals(1),
+    );
+    if r.dragged() || r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, v));
+    } else {
+        ui.data_mut(|d| d.remove::<f32>(id));
+    }
+    ((r.changed() && !r.dragged()) || r.drag_stopped()).then_some(v)
+}
+
 /// The GM's selected token: name, size, visibility, delete.
 fn token_panel(
     ui: &mut Ui,
@@ -1552,6 +1580,32 @@ fn token_panel(
                 .live
                 .update_token(&token.id, serde_json::json!({ "locked": locked }));
         }
+        // The light it carries and how far it sees in the dark, in cells.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr(lang, Key::ToolLight)).color(color::TEXT_MUTED));
+            let bright = cells(ui, (&token.id, "bright"), token.light.bright, online);
+            let dim = cells(ui, (&token.id, "dim"), token.light.dim, online);
+            if bright.is_some() || dim.is_some() {
+                let glow = crate::ui::lights::fixed(
+                    crate::map::Glow {
+                        bright: bright.unwrap_or(token.light.bright),
+                        dim: dim.unwrap_or(token.light.dim),
+                    },
+                    bright.is_some(),
+                );
+                state
+                    .live
+                    .update_token(&token.id, serde_json::json!({ "light": glow }));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr(lang, Key::MapDarkvision)).color(color::TEXT_MUTED));
+            if let Some(d) = cells(ui, (&token.id, "dark"), token.darkvision, online) {
+                state
+                    .live
+                    .update_token(&token.id, serde_json::json!({ "darkvision": d }));
+            }
+        });
         // The character the token stands for: its initiative uses its fields.
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr(lang, Key::MapCharacter)).color(color::TEXT_MUTED));
@@ -1669,6 +1723,8 @@ pub fn character_token(
         locked: false,
         owners: Vec::new(),
         character_id: None,
+        light: Default::default(),
+        darkvision: 0.0,
     };
     let at = drop_point(&scene.grid, scene, &token, centre);
     let owners: Vec<&str> = owner.into_iter().collect();
@@ -1694,6 +1750,7 @@ mod tests {
             fog: Default::default(),
             drawings: Vec::new(),
             walls: Vec::new(),
+            lights: Vec::new(),
         }
     }
 
@@ -1713,6 +1770,8 @@ mod tests {
             locked: false,
             owners: vec!["p1".into()],
             character_id: None,
+            light: Default::default(),
+            darkvision: 0.0,
         }
     }
 

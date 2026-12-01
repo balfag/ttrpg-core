@@ -290,6 +290,7 @@ pub enum Tool {
     Fog,
     Wall,
     Door,
+    Light,
 }
 
 impl Tool {
@@ -300,6 +301,7 @@ impl Tool {
                 Tool::Select,
                 Tool::Wall,
                 Tool::Door,
+                Tool::Light,
                 Tool::Draw,
                 Tool::Template,
             ],
@@ -330,6 +332,7 @@ impl Tool {
             Tool::Fog => egui::Key::F,
             Tool::Wall => egui::Key::W,
             Tool::Door => egui::Key::O,
+            Tool::Light => egui::Key::L,
         }
     }
 
@@ -343,6 +346,7 @@ impl Tool {
             Tool::Fog => Key::ToolFog,
             Tool::Wall => Key::ToolWall,
             Tool::Door => Key::ToolDoor,
+            Tool::Light => Key::ToolLight,
         }
     }
 }
@@ -525,6 +529,7 @@ mod tests {
     fn the_builder_has_its_own_tools() {
         let build = Tool::of(Mode::Build, true);
         assert!(build.contains(&Tool::Wall) && build.contains(&Tool::Door));
+        assert!(build.contains(&Tool::Light) && !Tool::of(Mode::Play, true).contains(&Tool::Light));
         assert!(!build.contains(&Tool::Fog) && !build.contains(&Tool::Ruler));
         // Players never build, nor clear the fog.
         assert_eq!(Tool::of(Mode::Build, false), Tool::of(Mode::Play, false));
@@ -540,7 +545,7 @@ mod tests {
         keys.dedup();
         assert_eq!(
             keys.len(),
-            9,
+            10,
             "every tool and the mode have keys of their own"
         );
     }

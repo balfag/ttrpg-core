@@ -31,6 +31,9 @@ func (s *Service) FillSnapshot(ctx context.Context, v ws.Viewer, campaignID stri
 		if view.Walls, err = listWalls(ctx, s.db, active); err != nil {
 			return err
 		}
+		if view.Lights, err = listLights(ctx, s.db, active); err != nil {
+			return err
+		}
 		view = sceneFor(view, v, stateOf(view, true))
 		t.ActiveSceneID = &active
 		t.Scene = &view
