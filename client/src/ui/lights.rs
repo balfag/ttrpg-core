@@ -33,13 +33,15 @@ pub fn light_at(scene: &Scene, p: Pos2, slop: f32) -> Option<&Light> {
         .map(|(l, _)| l)
 }
 
-/// Where a light goes: the centre of a cell, or where it is with Ctrl.
+/// Where a light goes: the centre of a cell, or where it is with Ctrl; never
+/// off the scene, which the server refuses.
 fn snap(scene: &Scene, p: Pos2, free: bool) -> Pos2 {
-    if free {
+    let p = if free {
         p
     } else {
         scene.grid.snap_point(p, 1.0, 1.0)
-    }
+    };
+    p.clamp(Pos2::ZERO, Pos2::new(scene.width, scene.height))
 }
 
 /// A glow kept sound after one of its radii changed: dim never below bright.
