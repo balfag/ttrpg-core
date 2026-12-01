@@ -39,7 +39,8 @@
       ],
       "vision": false,
       "explored": false,
-      "epoch": 0
+      "epoch": 0,
+      "dark": false
     }
   }
 }

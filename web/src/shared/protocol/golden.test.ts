@@ -33,6 +33,14 @@ import wallCreateExample from '../../../../internal/ws/protocol/testdata/wall_cr
 import wallDeleteExample from '../../../../internal/ws/protocol/testdata/wall_delete_command.json'
 import wallUpdateExample from '../../../../internal/ws/protocol/testdata/wall_update_command.json'
 import wallsChanged from '../../../../internal/ws/protocol/testdata/walls_changed.json'
+import lightCreateAck from '../../../../internal/ws/protocol/testdata/light_create_ack.json'
+import lightCreateExample from '../../../../internal/ws/protocol/testdata/light_create_command.json'
+import lightDeleteExample from '../../../../internal/ws/protocol/testdata/light_delete_command.json'
+import lightUpdateExample from '../../../../internal/ws/protocol/testdata/light_update_command.json'
+import lightsChanged from '../../../../internal/ws/protocol/testdata/lights_changed.json'
+import lightsRemoved from '../../../../internal/ws/protocol/testdata/lights_removed.json'
+import fogSetNight from '../../../../internal/ws/protocol/testdata/fog_set_night_command.json'
+import tokenUpdateLight from '../../../../internal/ws/protocol/testdata/token_update_light_command.json'
 import wallsRemoved from '../../../../internal/ws/protocol/testdata/walls_removed.json'
 import pingPlaceExample from '../../../../internal/ws/protocol/testdata/ping_place_command.json'
 import pingShown from '../../../../internal/ws/protocol/testdata/ping_shown.json'
@@ -127,6 +135,9 @@ import {
   isTokenDragging,
   isTokenRemoved,
   isWallCreateAck,
+  isLightCreateAck,
+  isLightsChanged,
+  isLightsRemoved,
   isWallsChanged,
   isWallsRemoved,
   pingCommand,
@@ -177,6 +188,9 @@ describe('server examples pass their guards', () => {
     ['fog_changed_vision', fogChangedVision, isFogChanged],
     ['walls_removed', wallsRemoved, isWallsRemoved],
     ['wall_create_ack', wallCreateAck, isWallCreateAck],
+    ['lights_changed', lightsChanged, isLightsChanged],
+    ['lights_removed', lightsRemoved, isLightsRemoved],
+    ['light_create_ack', lightCreateAck, isLightCreateAck],
     ['ping_shown', pingShown, isPingShown],
     ['ruler_shown', rulerShown, isRulerShown],
     ['ruler_shown_cleared', rulerShownCleared, isRulerShown],
@@ -217,6 +231,11 @@ describe('server examples pass their guards', () => {
       wallCreateExample,
       wallUpdateExample,
       wallDeleteExample,
+      lightCreateExample,
+      lightUpdateExample,
+      lightDeleteExample,
+      fogSetNight,
+      tokenUpdateLight,
       pingPlaceExample,
       rulerUpdateExample,
       fogSet,

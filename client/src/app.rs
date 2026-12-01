@@ -1250,9 +1250,9 @@ fn preview_live(gm: bool) -> LiveState {
         "background": null,
         "tokens": [
             { "id": "t1", "sceneId": "s1", "x": 385, "y": 315, "w": 1, "h": 1, "z": 1,
-              "name": "Арвен", "owners": ["p1"] },
+              "name": "Арвен", "owners": ["p1"], "darkvision": 3 },
             { "id": "t2", "sceneId": "s1", "x": 525, "y": 385, "w": 1, "h": 1, "z": 2,
-              "name": "Борин", "owners": ["p2"] },
+              "name": "Борин", "owners": ["p2"], "light": { "bright": 2, "dim": 4 } },
             { "id": "t3", "sceneId": "s1", "x": 840, "y": 280, "w": 2, "h": 2, "z": 3,
               "name": "Огр", "owners": [], "hidden": gm },
         ],
@@ -1292,6 +1292,11 @@ fn preview_live(gm: bool) -> LiveState {
     .collect();
     let mut scene = scene;
     scene["walls"] = serde_json::json!(walls);
+    // A hearth and a lantern by the door.
+    scene["lights"] = serde_json::json!([
+        { "id": "l1", "sceneId": "s1", "x": 245, "y": 245, "bright": 2, "dim": 4 },
+        { "id": "l2", "sceneId": "s1", "x": 700, "y": 560, "bright": 1, "dim": 2 },
+    ]);
     if !gm {
         let drawings = scene["drawings"].as_array_mut().expect("drawings");
         drawings.retain(|d| d["layer"] != "gm");

@@ -1627,6 +1627,29 @@ mod tests {
         until("sees the guard", &mut gm, &mut me, &|_, me| {
             me.map.scene.as_ref().unwrap().tokens.len() == 2
         });
+        // At night the guard is lost in the dark until a light shows it.
+        gm.live.set_night(&cellar, true);
+        until("night", &mut gm, &mut me, &|_, me| {
+            let s = me.map.scene.as_ref().unwrap();
+            s.fog.dark && s.tokens.len() == 1
+        });
+        let guard = gm
+            .map
+            .scene
+            .as_ref()
+            .unwrap()
+            .tokens
+            .iter()
+            .find(|t| t.name == "Страж")
+            .map(|t| [t.x, t.y])
+            .unwrap();
+        gm.live
+            .create_light(&cellar, guard, crate::ui::lights::TORCH);
+        until("lit", &mut gm, &mut me, &|_, me| {
+            let s = me.map.scene.as_ref().unwrap();
+            s.lights.len() == 1 && s.tokens.len() == 2
+        });
+        gm.live.set_night(&cellar, false);
         gm.live.forget_fog(&cellar);
         until("forgotten", &mut gm, &mut me, &|_, me| {
             me.map.scene.as_ref().unwrap().fog.epoch == 1

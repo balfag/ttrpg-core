@@ -53,7 +53,8 @@
         ],
         "vision": false,
         "explored": false,
-        "epoch": 0
+        "epoch": 0,
+        "dark": false
       },
       "tokens": [
         {
@@ -88,7 +89,12 @@
           "conditions": [
             "prone"
           ],
-          "characterId": null
+          "characterId": null,
+          "light": {
+            "bright": 4,
+            "dim": 8
+          },
+          "darkvision": 12
         }
       ],
       "drawings": [
@@ -133,6 +139,16 @@
             70
           ],
           "door": "closed"
+        }
+      ],
+      "lights": [
+        {
+          "id": "01J00000000000000000000LT1",
+          "sceneId": "01J00000000000000000000SC2",
+          "x": 700,
+          "y": 350.5,
+          "bright": 2,
+          "dim": 4
         }
       ]
     }

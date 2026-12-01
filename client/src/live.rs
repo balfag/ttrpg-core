@@ -291,6 +291,46 @@ impl Live {
         self.command("fog.set", d);
     }
 
+    /// The GM: night or day on a scene with vision.
+    pub fn set_night(&mut self, scene_id: &str, dark: bool) {
+        self.command(
+            "fog.set",
+            json!({ "sceneId": scene_id, "enabled": true, "dark": dark }),
+        );
+    }
+
+    /// The GM: a light at a point of a scene.
+    pub fn create_light(&mut self, scene_id: &str, at: [f32; 2], glow: crate::map::Glow) {
+        self.command(
+            "light.create",
+            json!({ "sceneId": scene_id, "x": at[0], "y": at[1], "bright": glow.bright, "dim": glow.dim }),
+        );
+    }
+
+    /// The GM: moves a light (`at`) or changes its reach (`glow`).
+    pub fn update_light(
+        &mut self,
+        light_id: &str,
+        at: Option<[f32; 2]>,
+        glow: Option<crate::map::Glow>,
+    ) {
+        let mut d = json!({ "lightId": light_id });
+        if let Some([x, y]) = at {
+            d["x"] = json!(x);
+            d["y"] = json!(y);
+        }
+        if let Some(g) = glow {
+            d["bright"] = json!(g.bright);
+            d["dim"] = json!(g.dim);
+        }
+        self.command("light.update", d);
+    }
+
+    /// The GM: removes a light.
+    pub fn delete_light(&mut self, light_id: &str) {
+        self.command("light.delete", json!({ "lightId": light_id }));
+    }
+
     /// The GM: the players forget what they explored of a scene.
     pub fn forget_fog(&mut self, scene_id: &str) {
         self.command("fog.forget", json!({ "sceneId": scene_id }));

@@ -1,0 +1,58 @@
+{
+  "t": "lights.changed",
+  "seq": 37,
+  "d": {
+    "sceneId": "01J00000000000000000000SC2",
+    "lights": [
+      {
+        "id": "01J00000000000000000000LT1",
+        "sceneId": "01J00000000000000000000SC2",
+        "x": 700,
+        "y": 350.5,
+        "bright": 2,
+        "dim": 4
+      }
+    ],
+    "tokens": [
+      {
+        "id": "01J00000000000000000000TK1",
+        "sceneId": "01J00000000000000000000SC2",
+        "layer": "tokens",
+        "x": 350,
+        "y": 210.5,
+        "w": 1,
+        "h": 1,
+        "rotation": 90,
+        "z": 3,
+        "name": "",
+        "nameVisibility": "gm",
+        "image": {
+          "assetId": "01J00000000000000000000AS2",
+          "url": "/assets/01J00000000000000000000AS2"
+        },
+        "hidden": false,
+        "locked": false,
+        "owners": [
+          "01J00000000000000000000PL2"
+        ],
+        "bars": [
+          {
+            "key": "ac",
+            "value": 15,
+            "max": 15,
+            "visibility": "all"
+          }
+        ],
+        "conditions": [
+          "prone"
+        ],
+        "characterId": null,
+        "light": {
+          "bright": 4,
+          "dim": 8
+        },
+        "darkvision": 12
+      }
+    ]
+  }
+}

@@ -55,7 +55,8 @@
           "ops": [],
           "vision": false,
           "explored": false,
-          "epoch": 0
+          "epoch": 0,
+          "dark": false
         },
         "tokens": [
           {
@@ -90,11 +91,17 @@
             "conditions": [
               "prone"
             ],
-            "characterId": null
+            "characterId": null,
+            "light": {
+              "bright": 4,
+              "dim": 8
+            },
+            "darkvision": 12
           }
         ],
         "drawings": [],
-        "walls": []
+        "walls": [],
+        "lights": []
       },
       "chat": [
         {

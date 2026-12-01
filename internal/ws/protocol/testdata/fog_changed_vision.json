@@ -8,7 +8,8 @@
       "ops": [],
       "vision": true,
       "explored": true,
-      "epoch": 2
+      "epoch": 2,
+      "dark": false
     },
     "tokens": [
       {
@@ -43,7 +44,12 @@
         "conditions": [
           "prone"
         ],
-        "characterId": null
+        "characterId": null,
+        "light": {
+          "bright": 4,
+          "dim": 8
+        },
+        "darkvision": 12
       }
     ]
   }

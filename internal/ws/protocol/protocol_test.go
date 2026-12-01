@@ -34,6 +34,8 @@ func fp(f float64) *float64 { return &f }
 
 func boolPtr(b bool) *bool { return &b }
 
+func floatPtr(f float64) *float64 { return &f }
+
 // examples are the reference messages of the protocol, one per file in
 // testdata. The TypeScript side reads the same files.
 func examples(t *testing.T) map[string]Envelope {
@@ -52,6 +54,7 @@ func examples(t *testing.T) map[string]Envelope {
 		Tokens:     []Token{},
 		Drawings:   []Drawing{},
 		Walls:      []Wall{},
+		Lights:     []Light{},
 	}
 	goblinImage := &AssetRef{AssetID: "01J00000000000000000000AS2", URL: "/assets/01J00000000000000000000AS2"}
 	goblin := Token{
@@ -66,6 +69,8 @@ func examples(t *testing.T) map[string]Envelope {
 			{Key: "secret", Value: 1, Max: 3, Visibility: "gm"},
 		},
 		Conditions: []string{"prone"},
+		Light:      Glow{Bright: 4, Dim: 8},
+		Darkvision: 12,
 	}
 	goblinForPlayer := goblin
 	goblinForPlayer.Name = ""
@@ -84,6 +89,7 @@ func examples(t *testing.T) map[string]Envelope {
 		Data:  json.RawMessage(`{"x":120,"y":80,"text":"Ловушка","size":24}`),
 		Color: "#c9a34e", AuthorPlayerID: "01J00000000000000000000PL1", Layer: "gm",
 	}
+	brazier := Light{ID: "01J00000000000000000000LT1", SceneID: "01J00000000000000000000SC2", X: 700, Y: 350.5, Bright: 2, Dim: 4}
 	door := Wall{ID: "01J00000000000000000000WL1", SceneID: "01J00000000000000000000SC2", C: [4]float64{140, 70, 210, 70}, Door: "closed"}
 	crypt := SceneView{
 		ID: "01J00000000000000000000SC2", Name: "Склеп", Width: 2800, Height: 2100, Grid: hexGrid,
@@ -92,6 +98,7 @@ func examples(t *testing.T) map[string]Envelope {
 		Tokens:     []Token{goblin},
 		Drawings:   []Drawing{ring, label},
 		Walls:      []Wall{door},
+		Lights:     []Light{brazier},
 	}
 	tavernForPlayer := tavern
 	tavernForPlayer.Tokens = []Token{goblinForPlayer}
@@ -319,7 +326,21 @@ func examples(t *testing.T) map[string]Envelope {
 		"wall_create_ack":     with(mustNew(t, TypeAck, WallCreateAck{WallIDs: []string{"01J00000000000000000000WL0", door.ID}}), func(e *Envelope) { e.Re = "c-31" }),
 		"wall_update_command": with(mustNew(t, TypeWallUpdate, WallUpdate{WallID: door.ID, Door: strPtr("open")}), func(e *Envelope) { e.ID = "c-32" }),
 		"wall_delete_command": with(mustNew(t, TypeWallDelete, WallDelete{SceneID: crypt.ID, WallIDs: []string{door.ID}}), func(e *Envelope) { e.ID = "c-33" }),
-		"walls_changed":       with(mustNew(t, TypeWallsChanged, WallsChanged{SceneID: crypt.ID, Walls: []Wall{door}}), func(e *Envelope) { e.Seq = 35 }),
+		"light_create_command": with(mustNew(t, TypeLightCreate, LightCreate{SceneID: crypt.ID, X: 700, Y: 350.5, Bright: 2, Dim: 4}),
+			func(e *Envelope) { e.ID = "c-36" }),
+		"light_create_ack": with(mustNew(t, TypeAck, LightCreateAck{LightID: brazier.ID}), func(e *Envelope) { e.Re = "c-36" }),
+		"light_update_command": with(mustNew(t, TypeLightUpdate, LightUpdate{LightID: brazier.ID, Bright: floatPtr(3), Dim: floatPtr(6)}),
+			func(e *Envelope) { e.ID = "c-37" }),
+		"light_delete_command": with(mustNew(t, TypeLightDelete, LightRef{LightID: brazier.ID}), func(e *Envelope) { e.ID = "c-38" }),
+		"lights_changed": with(mustNew(t, TypeLightsChanged, LightsChanged{SceneID: crypt.ID, Lights: []Light{brazier}, Tokens: &[]Token{goblinForPlayer}}),
+			func(e *Envelope) { e.Seq = 37 }),
+		"lights_removed": with(mustNew(t, TypeLightsRemoved, LightsRemoved{SceneID: crypt.ID, LightIDs: []string{brazier.ID}}),
+			func(e *Envelope) { e.Seq = 38 }),
+		"fog_set_night_command": with(mustNew(t, TypeFogSet, FogSet{SceneID: crypt.ID, Enabled: true, Dark: boolPtr(true)}),
+			func(e *Envelope) { e.ID = "c-39" }),
+		"token_update_light_command": with(mustNew(t, TypeTokenUpdate, TokenUpdate{TokenID: goblin.ID, TokenFields: TokenFields{Light: &Glow{Bright: 4, Dim: 8}, Darkvision: floatPtr(12)}}),
+			func(e *Envelope) { e.ID = "c-40" }),
+		"walls_changed": with(mustNew(t, TypeWallsChanged, WallsChanged{SceneID: crypt.ID, Walls: []Wall{door}}), func(e *Envelope) { e.Seq = 35 }),
 		"walls_changed_sight": with(mustNew(t, TypeWallsChanged, WallsChanged{SceneID: crypt.ID, Walls: []Wall{door}, Tokens: &[]Token{goblinForPlayer}}),
 			func(e *Envelope) { e.Seq = 35 }),
 		"walls_removed":        with(mustNew(t, TypeWallsRemoved, WallsRemoved{SceneID: crypt.ID, WallIDs: []string{door.ID}}), func(e *Envelope) { e.Seq = 36 }),
@@ -397,6 +418,8 @@ func TestGolden(t *testing.T) {
 					data = &ChatHistoryAck{}
 				case "wall_create_ack":
 					data = &WallCreateAck{}
+				case "light_create_ack":
+					data = &LightCreateAck{}
 				default:
 					data = &HelloAck{}
 				}
@@ -456,6 +479,16 @@ func TestGolden(t *testing.T) {
 				data = &WallsChanged{}
 			case TypeWallsRemoved:
 				data = &WallsRemoved{}
+			case TypeLightCreate:
+				data = &LightCreate{}
+			case TypeLightUpdate:
+				data = &LightUpdate{}
+			case TypeLightDelete:
+				data = &LightRef{}
+			case TypeLightsChanged:
+				data = &LightsChanged{}
+			case TypeLightsRemoved:
+				data = &LightsRemoved{}
 			case TypePingPlace:
 				data = &PingPlace{}
 			case TypePingShown:

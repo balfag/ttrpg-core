@@ -3,6 +3,7 @@ pub mod chrome;
 pub mod combat;
 pub mod files;
 pub mod handout;
+pub mod lights;
 pub mod map;
 pub mod panels;
 pub mod play;
